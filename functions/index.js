@@ -1161,3 +1161,178 @@ exports.mpBuscarEgreso = onCall({ region: REGION, secrets: [MP_ACCESS_TOKEN] }, 
   }
   return { ok: false };
 });
+
+// ── ASISTENCIA DESDE EL CELU ("Llegué" / "Me voy") ────────────────────────
+// Link /llegue/: cada empleado marca desde su celu cuando llega al local. Las
+// horas cuentan desde ahí, aunque abra la caja más tarde (cuando la abre, la
+// caja toma esa llegada) o aunque no abra caja (repositor, mantenimiento, el
+// que atiende sin caja): ese marca también "Me voy" y sus horas se suman como
+// "horas cargadas a mano", que ya se liquidan y se pagan como un turno más.
+//  • Solo se puede marcar conectado al Wi-Fi del local: la dirección de
+//    internet del celu tiene que ser la misma que la de las cajas del local
+//    (las cajas la avisan solas cada pocos minutos, ver asistenciaRed).
+//  • El celu queda vinculado al empleado la primera vez (nadie marca por otro
+//    con su PIN). Para cambiar de celu, el dueño lo desvincula en el admin.
+//  • El celu ve solo lo suyo: turnos, horas y consumos del mes. Nada de plata
+//    del negocio. Los empleados no tienen acceso a la base: todo pasa por acá.
+const ASIS_RED_HORAS = 3;          // cuánto vale la dirección que avisó la caja
+const ASIS_DIAS_HIST = 62;         // historial que ve el empleado
+function _asisPref(suc) { return Number(suc) === 2 ? 'l2_' : ''; }
+function _asisIp(req) {
+  const h = (req.rawRequest && req.rawRequest.headers) || {};
+  const xf = String(h['x-forwarded-for'] || '').split(',')[0].trim();
+  const rr = req.rawRequest || {};
+  const ip = xf || rr.ip || (rr.socket && rr.socket.remoteAddress) || (rr.connection && rr.connection.remoteAddress) || '';
+  // En el simulador de pruebas no llega la dirección: todos son "la misma red".
+  if (!ip && process.env.FUNCTIONS_EMULATOR === 'true') return '127.0.0.1';
+  return String(ip).replace(/^::ffff:/, '');
+}
+// Misma red: misma dirección (IPv4), o mismo prefijo /64 (IPv6).
+function _asisMismaRed(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.indexOf(':') !== -1 && b.indexOf(':') !== -1) {
+    const p = s => s.split(':').slice(0, 4).join(':').toLowerCase();
+    return p(a) === p(b);
+  }
+  return false;
+}
+function _asisFechaAR(ms) {
+  const d = new Date(ms - 3 * 3600000);   // Argentina (UTC-3, sin horario de verano)
+  return d.toISOString().slice(0, 10);
+}
+function _asisHora(ms) { return new Date(ms).toLocaleTimeString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', hour: '2-digit', minute: '2-digit', hour12: false }); }
+async function _asisDatosEmpleado(p, nombre) {
+  const desde = Date.now() - ASIS_DIAS_HIST * 86400000;
+  const [abiertas, cierres, priv, cons] = await Promise.all([
+    db.collection(p + 'asistencias').where('empleado', '==', nombre).where('abierta', '==', true).get(),
+    db.collection(p + 'cierres').where('empleado', '==', nombre).get(),
+    db.collection(p + 'empleadosPriv').doc(nombre).get(),
+    db.collection(p + 'consumos').where('empleado', '==', nombre).get()
+  ]);
+  let abierta = null;
+  abiertas.forEach(d => { const x = d.data(); if (!abierta || x.ts > abierta.ts) abierta = { id: d.id, llegada: x.llegada, ts: x.ts, cajaTurno: x.cajaTurno || null, caja: x.caja || null }; });
+  const turnos = [];
+  cierres.forEach(d => {
+    const c = d.data(); const f = new Date(c.horaFin || c.fecha).getTime();
+    if (!(f >= desde)) return;
+    turnos.push({ fecha: c.horaFin || c.fecha, llegada: c.llegada || null, inicio: c.horaInicio || null, fin: c.horaFin || null, min: Math.round(c.durMinutos || 0), caja: c.caja || 1, tipo: 'caja' });
+  });
+  const pv = priv.exists ? priv.data() : {};
+  (Array.isArray(pv.horasManuales) ? pv.horasManuales : []).forEach(h => {
+    const f = new Date(h.fecha).getTime();
+    if (!(f >= desde)) return;
+    turnos.push({ fecha: h.fecha, min: Math.round(Number(h.minutos) || 0), nota: h.nota || '', tipo: h.origen === 'celu' ? 'celu' : 'mano' });
+  });
+  turnos.sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
+  const mesAR = _asisFechaAR(Date.now()).slice(0, 7);
+  const consumos = [];
+  cons.forEach(d => {
+    const c = d.data();
+    if (!c || c.tipo !== 'empleado' || !c.fecha || _asisFechaAR(new Date(c.fecha).getTime()).slice(0, 7) !== mesAR) return;
+    consumos.push({ fecha: c.fecha, total: Number(c.total) || 0, items: (c.items || []).map(i => (i.name || i.nombre || '') + ' ×' + (i.qty || i.cantidad || 1)).join(', ') });
+  });
+  consumos.sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
+  return { nombre, abierta, turnos: turnos.slice(0, 60), consumos, totalConsumos: consumos.reduce((s, c) => s + c.total, 0) };
+}
+
+exports.asistencia = onCall({ region: REGION }, async (req) => {
+  const d = req.data || {};
+  const suc = Number(d.suc) === 2 ? 2 : 1, p = _asisPref(suc);
+  const disp = idSeguroDoc(d.disp);
+  if (!disp || disp.length < 8) throw new HttpsError('invalid-argument', 'Falta el identificador del celu');
+  const accion = String(d.accion || 'estado');
+  const ahora = Date.now();
+
+  // ── Entrar con el PIN (la primera vez, o después de que lo desvincularon) ──
+  if (accion === 'entrar') {
+    const refInt = db.collection('intentosPin').doc('asis_' + disp);
+    const int = (await refInt.get()).data() || {};
+    if (int.bloqueadoHasta && int.bloqueadoHasta > ahora) return { ok: false, motivo: 'bloqueado', espera: Math.ceil((int.bloqueadoHasta - ahora) / 1000) };
+    const pin = String(d.pin || '');
+    if (!/^\d{4}$/.test(pin)) throw new HttpsError('invalid-argument', 'PIN inválido');
+    const emps = await db.collection(p + 'empleados').get();
+    let emp = null, idEmp = null;
+    emps.forEach(doc => {
+      const e = doc.data();
+      if (!emp && e && String(e.pin) === pin && e.activo !== false && e.rol !== 'repartidor') { emp = e; idEmp = doc.id; }
+    });
+    if (emp && Array.isArray(emp.locales) && emp.locales.length && emp.locales.indexOf(suc) === -1) emp = null;
+    if (!emp) {
+      const fallos = (int.fallos || 0) + 1;
+      if (fallos >= INTENTOS_MAX) { await refInt.set({ fallos: 0, bloqueadoHasta: ahora + ESPERA_MS }); return { ok: false, motivo: 'bloqueado', espera: ESPERA_MS / 1000 }; }
+      await refInt.set({ fallos, bloqueadoHasta: 0 });
+      return { ok: false, motivo: 'pin', quedan: INTENTOS_MAX - fallos };
+    }
+    await refInt.set({ fallos: 0, bloqueadoHasta: 0 });
+    const refV = db.collection(p + 'asistenciaCelus').doc(idSeguroDoc(emp.nombre));
+    const v = await refV.get();
+    if (v.exists && v.data().disp !== disp) return { ok: false, motivo: 'otroCelu' };
+    const llave = v.exists ? v.data().llave : require('crypto').randomBytes(24).toString('hex');
+    if (!v.exists) await refV.set({ empleado: emp.nombre, disp, llave, desde: new Date(ahora).toISOString(), modelo: String(d.modelo || '').slice(0, 120) });
+    return Object.assign({ ok: true, llave }, await _asisDatosEmpleado(p, emp.nombre));
+  }
+
+  // ── El resto: con la llave que quedó guardada en el celu ──
+  const llave = String(d.llave || '');
+  if (!llave) return { ok: false, motivo: 'salio' };
+  const vs = await db.collection(p + 'asistenciaCelus').where('disp', '==', disp).where('llave', '==', llave).limit(1).get();
+  if (vs.empty) return { ok: false, motivo: 'salio' };
+  const nombre = vs.docs[0].data().empleado;
+
+  if (accion === 'estado') return Object.assign({ ok: true }, await _asisDatosEmpleado(p, nombre));
+
+  if (accion === 'llegue') {
+    const datos = await _asisDatosEmpleado(p, nombre);
+    if (datos.abierta) return Object.assign({ ok: true, yaEstaba: true }, datos);
+    // ¿Está en el Wi-Fi del local?
+    const ip = _asisIp(req);
+    const red = (await db.collection(p + 'asistenciaRed').doc('red').get()).data() || {};
+    const vigentes = (red.ips || []).filter(x => x && ahora - x.ts < ASIS_RED_HORAS * 3600000);
+    if (!vigentes.length) return { ok: false, motivo: 'sinCaja' };
+    if (!vigentes.some(x => _asisMismaRed(x.ip, ip))) return { ok: false, motivo: 'red' };
+    await db.collection(p + 'asistencias').doc(String(ahora) + '_' + idSeguroDoc(nombre).slice(0, 40)).set({
+      empleado: nombre, llegada: new Date(ahora).toISOString(), ts: ahora, abierta: true, suc, disp, ip
+    });
+    return Object.assign({ ok: true }, await _asisDatosEmpleado(p, nombre));
+  }
+
+  if (accion === 'mevoy') {
+    const datos = await _asisDatosEmpleado(p, nombre);
+    const ab = datos.abierta;
+    if (!ab) return Object.assign({ ok: false, motivo: 'sinLlegada' }, datos);
+    if (ab.cajaTurno) return Object.assign({ ok: false, motivo: 'caja' }, datos);
+    const min = Math.max(1, Math.round((ahora - ab.ts) / 60000));
+    const refA = db.collection(p + 'asistencias').doc(ab.id);
+    await refA.update({ abierta: false, salida: new Date(ahora).toISOString(), minutos: min });
+    // Las horas van como "horas cargadas a mano" (se liquidan y se pagan igual).
+    await db.collection(p + 'empleadosPriv').doc(nombre).set({
+      horasManuales: FieldValue.arrayUnion({
+        id: 'asis_' + ab.id, fecha: ab.llegada, minutos: min, origen: 'celu', cargado: new Date(ahora).toISOString(),
+        nota: '📱 Llegó ' + _asisHora(ab.ts) + ' · se fue ' + _asisHora(ahora)
+      })
+    }, { merge: true });
+    return Object.assign({ ok: true, minutos: min }, await _asisDatosEmpleado(p, nombre));
+  }
+
+  throw new HttpsError('invalid-argument', 'Acción desconocida');
+});
+
+// Las cajas avisan cada pocos minutos desde qué dirección de internet salen:
+// es la del Wi-Fi del local, contra la que se compara el celu al marcar.
+exports.asistenciaRed = onCall({ region: REGION }, async (req) => {
+  const tk = (req.auth && req.auth.token) || {};
+  // Solo la cuenta de las cajas (no la del admin, que se abre desde el celu con datos móviles).
+  if (String(tk.email || '').toLowerCase() !== 'local@limayrock.app') throw new HttpsError('permission-denied', 'Solo las cajas del local');
+  const p = _asisPref((req.data || {}).suc);
+  const ip = _asisIp(req), ahora = Date.now();
+  if (!ip) return { ok: false };
+  const ref = db.collection(p + 'asistenciaRed').doc('red');
+  await db.runTransaction(async t => {
+    const r = (await t.get(ref)).data() || {};
+    const ips = (r.ips || []).filter(x => x && x.ip !== ip && ahora - x.ts < 24 * 3600000).slice(-20);
+    ips.push({ ip, ts: ahora });
+    t.set(ref, { ips });
+  });
+  return { ok: true };
+});

@@ -9,6 +9,13 @@ publica por separado desde esta misma carpeta, en Google Cloud Shell.
 Función para ver lo privado desde la caja con la clave del dueño. Cómo se usa,
 cómo se cambia, emergencias y cómo publicarla: ver [CLAVE_DUENO.md](CLAVE_DUENO.md).
 
+## Asistencia desde el celu (`asistencia`, `asistenciaRed`)
+
+Link `/llegue/`: cada empleado marca "Llegué" (y "Me voy" si no usa caja) desde
+su celu, solo conectado al Wi-Fi del local. Las cajas avisan cada 10 minutos su
+dirección de internet (`asistenciaRed`) y la función `asistencia` compara la del
+celu contra esa. Se publican con el método de abajo, junto con las demás.
+
 ## Publicar / actualizar TODAS las funciones (método recomendado)
 
 Así se instalaron las 8 el 14/10/2026 (Node.js 22). Usa la herramienta de

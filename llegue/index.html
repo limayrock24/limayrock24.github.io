@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="es"><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LR Asistencia</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="../icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="LR Asistencia">
+<meta name="theme-color" content="#000000">
+<link href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;700&family=Barlow:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--gold:#F4B400;--green:#22c55e;--red:#ef4444;--card:#161616;--border:#2c2c2c;--gray:#9a9a9a;--white:#fff}
+*{box-sizing:border-box}
+html,body{margin:0;background:#0a0a0a;color:#eee;font-family:Barlow,system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
+.app{max-width:480px;margin:0 auto;padding:18px 16px 40px}
+.logo{display:block;margin:6px auto 4px;width:180px;max-width:60%}
+.sub{text-align:center;font-family:Oswald,sans-serif;letter-spacing:3px;color:var(--gray);font-size:.72rem;text-transform:uppercase}
+.local{text-align:center;margin-top:4px;font-size:.78rem;color:var(--gold)}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px;margin-top:14px}
+.dots{display:flex;justify-content:center;gap:14px;margin:18px 0}
+.dots span{width:16px;height:16px;border-radius:50%;border:2px solid #666}
+.dots span.on{background:var(--gold);border-color:var(--gold)}
+.pad{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;max-width:300px;margin:0 auto}
+.pad button{height:62px;border-radius:10px;border:1px solid #333;background:#1c1c1c;color:#fff;font-family:Oswald,sans-serif;font-size:1.5rem;cursor:pointer}
+.pad button:active{background:#2a2a2a}
+.msg{text-align:center;min-height:20px;margin-top:12px;font-size:.85rem}
+.err{color:#f87171}.ok{color:var(--green)}
+.nombre{font-family:Oswald,sans-serif;font-size:1.3rem;color:#fff;text-align:center}
+.estado{text-align:center;margin-top:6px;font-size:.95rem;color:#ccc}
+.estado b{color:#fff}
+.big{display:block;width:100%;margin-top:16px;border:none;border-radius:12px;padding:22px 10px;font-family:Oswald,sans-serif;font-size:1.6rem;letter-spacing:2px;cursor:pointer}
+.big.llegue{background:var(--green);color:#052e16}
+.big.mevoy{background:#2a2a2a;color:#fff;border:1px solid #555}
+.big:disabled{opacity:.5}
+.reloj{font-family:Oswald,sans-serif;font-size:2.4rem;color:var(--gold);text-align:center;margin-top:8px}
+.nota{font-size:.78rem;color:var(--gray);text-align:center;margin-top:10px;line-height:1.45}
+.tabs{display:flex;gap:8px;margin-top:18px}
+.tabs button{flex:1;background:#141414;border:1px solid var(--border);color:var(--gray);border-radius:8px;padding:10px;font-family:Oswald,sans-serif;letter-spacing:1px;cursor:pointer}
+.tabs button.on{border-color:var(--gold);color:var(--gold)}
+.fila{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid #222;font-size:.86rem}
+.fila small{display:block;color:var(--gray);font-size:.72rem;margin-top:2px}
+.fila b{font-family:Oswald,sans-serif;white-space:nowrap}
+.salir{display:block;margin:24px auto 0;background:none;border:none;color:#777;text-decoration:underline;font-size:.78rem;cursor:pointer}
+.cargando{text-align:center;color:var(--gray);padding:30px 0}
+</style>
+</head>
+<body>
+<div class="app" id="app"><div class="cargando">Cargando…</div></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-functions-compat.js"></script>
+<script>
+// ── ASISTENCIA DESDE EL CELU ──────────────────────────────────────────────
+// Cada empleado marca "Llegué" al entrar al local (conectado al Wi-Fi del
+// local) y, si no abre caja, "Me voy" al irse. Ve sus turnos, sus horas y sus
+// consumos del mes. Todo pasa por la nube (función "asistencia"): este celu
+// no tiene acceso a la base del negocio.
+var EMULADOR = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && /[?&]emulador=1/.test(location.search);
+firebase.initializeApp({
+  apiKey: "AIzaSyCuzBomW56nvwUO10WMldYRfkLGwdQmSyM",
+  authDomain: "limay-rock-852cb.firebaseapp.com",
+  projectId: EMULADOR ? "demo-limayrock" : "limay-rock-852cb",
+  storageBucket: "limay-rock-852cb.firebasestorage.app",
+  messagingSenderId: "391677998496",
+  appId: "1:391677998496:web:e1b0550cf114a2fc39a0c5"
+});
+var SUC = /[?&]suc=2\b/.test(location.search) ? 2 : 1;
+var K_DISP = 'lr_asis_disp', K_LLAVE = 'lr_asis_llave_' + SUC;
+var _fns = firebase.app().functions('southamerica-east1');
+// Simulador de pruebas (solo en la compu de desarrollo, nunca en el local).
+if(EMULADOR) _fns.useEmulator('127.0.0.1', 5001);
+var fn = _fns.httpsCallable('asistencia');
+var st = { pin: '', datos: null, tab: 'turnos', cargando: false, msg: '', msgOk: false };
+function disp(){
+  var d = null; try{ d = localStorage.getItem(K_DISP); }catch(e){}
+  if(!d){ var a = new Uint8Array(16); crypto.getRandomValues(a); d = Array.prototype.map.call(a, function(x){ return ('0'+x.toString(16)).slice(-2); }).join(''); try{ localStorage.setItem(K_DISP, d); }catch(e){} }
+  return d;
+}
+function llave(v){ try{ if(v === null) localStorage.removeItem(K_LLAVE); else if(v) localStorage.setItem(K_LLAVE, v); return localStorage.getItem(K_LLAVE); }catch(e){ return null; } }
+function esc(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function hora(iso){ return iso ? new Date(iso).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false }) : ''; }
+function dia(iso){ return new Date(iso).toLocaleDateString('es-AR', { weekday: 'short', day: '2-digit', month: '2-digit' }); }
+function hm(min){ min = Math.max(0, Math.round(min || 0)); return Math.floor(min/60)+' h '+String(min%60).padStart(2,'0')+' m'; }
+function plata(n){ return '$ ' + Math.round(n || 0).toLocaleString('es-AR'); }
+function llamar(accion, extra){
+  var datos = Object.assign({ accion: accion, suc: SUC, disp: disp(), llave: llave() }, extra || {});
+  return fn(datos).then(function(r){ return r.data || {}; });
+}
+function cab(){
+  return '<img class="logo" src="../logo.png" alt="Limay Rock"><div class="sub">Registro de asistencia</div><div class="local">Limay Rock '+SUC+'</div>';
+}
+function render(){
+  var app = document.getElementById('app');
+  if(!llave() || !st.datos){ return renderPin(app); }
+  var d = st.datos, ab = d.abierta;
+  var h = cab()+'<div class="card"><div class="nombre">👤 '+esc(d.nombre)+'</div>';
+  if(!ab){
+    h += '<div class="estado">No marcaste tu llegada.</div>'+
+      '<button class="big llegue" onclick="marcar(\'llegue\')"'+(st.cargando?' disabled':'')+'>✅ LLEGUÉ</button>'+
+      '<div class="nota">Marcalo apenas entrás al local, conectado al <b>Wi-Fi del local</b>. Tus horas cuentan desde ese momento, aunque abras la caja más tarde.</div>';
+  } else {
+    h += '<div class="estado">Llegaste a las <b>'+hora(ab.llegada)+'</b></div><div class="reloj" id="reloj" data-ts="'+ab.ts+'">—</div>';
+    if(ab.cajaTurno) h += '<div class="nota">🖥 Tu turno está abierto en la <b>Caja '+(ab.caja || '')+'</b>. Tu jornada termina cuando cerrás el turno en la caja.</div>';
+    else h += '<button class="big mevoy" onclick="marcar(\'mevoy\')"'+(st.cargando?' disabled':'')+'>👋 ME VOY</button>'+
+      '<div class="nota">Si vas a abrir caja, no hace falta: al abrir tu turno, la caja toma tu hora de llegada. Si no usás caja, tocá <b>Me voy</b> al irte.</div>';
+  }
+  h += '<div class="msg '+(st.msgOk?'ok':'err')+'">'+esc(st.msg)+'</div></div>';
+  h += '<div class="tabs"><button class="'+(st.tab==='turnos'?'on':'')+'" onclick="st.tab=\'turnos\';render()">🕐 Mis turnos</button><button class="'+(st.tab==='consumos'?'on':'')+'" onclick="st.tab=\'consumos\';render()">🍪 Mis consumos</button></div>';
+  h += '<div class="card">';
+  if(st.tab === 'turnos'){
+    var mes = new Date().toISOString().slice(0,7), totMes = 0;
+    (d.turnos || []).forEach(function(t){ if(String(t.fecha).slice(0,7) === mes) totMes += t.min || 0; });
+    h += '<div class="fila" style="border-bottom:1px solid #333"><span>Este mes</span><b style="color:var(--gold)">'+hm(totMes)+'</b></div>';
+    h += (d.turnos || []).map(function(t){
+      var det = t.tipo === 'caja'
+        ? (t.llegada ? 'Llegó '+hora(t.llegada)+' · caja '+hora(t.inicio) : 'Caja '+(t.caja||1)+' '+hora(t.inicio))+' → '+hora(t.fin)
+        : (t.nota || (t.tipo === 'mano' ? 'Horas cargadas por el local' : ''));
+      return '<div class="fila"><span>'+dia(t.fecha)+'<small>'+esc(det)+'</small></span><b>'+hm(t.min)+'</b></div>';
+    }).join('') || '<div class="nota">Todavía no hay turnos en los últimos dos meses.</div>';
+  } else {
+    h += '<div class="fila" style="border-bottom:1px solid #333"><span>Total del mes</span><b style="color:var(--gold)">'+plata(d.totalConsumos)+'</b></div>';
+    h += (d.consumos || []).map(function(c){ return '<div class="fila"><span>'+dia(c.fecha)+' '+hora(c.fecha)+'<small>'+esc(c.items)+'</small></span><b>'+plata(c.total)+'</b></div>'; }).join('') || '<div class="nota">No tenés consumos este mes.</div>';
+  }
+  h += '</div><button class="salir" onclick="salir()">Salir de este celu</button>';
+  app.innerHTML = h;
+  tic();
+}
+function renderPin(app){
+  var dots = ''; for(var i = 0; i < 4; i++) dots += '<span class="'+(i < st.pin.length ? 'on' : '')+'"></span>';
+  var b = function(t, f){ return '<button onclick="'+f+'">'+t+'</button>'; };
+  app.innerHTML = cab()+'<div class="card"><div class="estado">Entrá con tu PIN de la caja</div><div class="dots">'+dots+'</div><div class="pad">'+
+    [1,2,3,4,5,6,7,8,9].map(function(n){ return b(n, 'tecla('+n+')'); }).join('')+b('⌫','borrar()')+b(0,'tecla(0)')+'<span></span></div>'+
+    '<div class="msg '+(st.msgOk?'ok':'err')+'">'+esc(st.msg)+'</div>'+
+    '<div class="nota">La primera vez, este celu queda vinculado a tu nombre.</div></div>';
+}
+function tecla(n){
+  if(st.cargando || st.pin.length >= 4) return;
+  st.pin += String(n); st.msg = ''; render();
+  if(st.pin.length === 4) entrar();
+}
+function borrar(){ st.pin = st.pin.slice(0, -1); render(); }
+function entrar(){
+  st.cargando = true;
+  llamar('entrar', { pin: st.pin, modelo: navigator.userAgent }).then(function(r){
+    st.cargando = false; st.pin = '';
+    if(!r.ok){
+      st.msgOk = false;
+      st.msg = r.motivo === 'pin' ? 'PIN incorrecto'+(r.quedan ? ' (te quedan '+r.quedan+' intentos)' : '')
+        : r.motivo === 'bloqueado' ? 'Demasiados intentos: esperá '+r.espera+' segundos'
+        : r.motivo === 'otroCelu' ? 'Tu usuario ya está vinculado a otro celu. Pedile al encargado que lo desvincule.'
+        : 'No se pudo entrar';
+      return render();
+    }
+    llave(r.llave); st.datos = r; st.msg = ''; render();
+  }).catch(function(e){ st.cargando = false; st.pin = ''; st.msgOk = false; st.msg = 'Sin conexión. Probá de nuevo.'; render(); console.warn(e); });
+}
+function marcar(accion){
+  if(st.cargando) return;
+  if(accion === 'mevoy' && !confirm('¿Terminás tu jornada ahora?')) return;
+  st.cargando = true; st.msg = ''; render();
+  llamar(accion).then(function(r){
+    st.cargando = false;
+    if(r.motivo === 'salio'){ llave(null); st.datos = null; st.msg = 'Tu celu fue desvinculado: entrá de nuevo con tu PIN.'; st.msgOk = false; return render(); }
+    if(r.nombre) st.datos = r;
+    if(!r.ok){
+      st.msgOk = false;
+      st.msg = r.motivo === 'red' ? '📶 Conectate al Wi-Fi del local para marcar (con datos móviles no se puede).'
+        : r.motivo === 'sinCaja' ? 'No se pudo confirmar que estés en el local: tiene que haber una caja prendida. Avisale al encargado.'
+        : r.motivo === 'caja' ? 'Tenés el turno abierto en la caja: tu jornada se cierra al cerrar el turno ahí.'
+        : r.motivo === 'sinLlegada' ? 'No tenías una llegada marcada.'
+        : 'No se pudo marcar. Probá de nuevo.';
+    } else {
+      st.msgOk = true;
+      st.msg = accion === 'llegue' ? (r.yaEstaba ? 'Ya tenías la llegada marcada ✓' : '✅ Llegada marcada a las '+hora(r.abierta && r.abierta.llegada))
+        : '👋 Listo: trabajaste '+hm(r.minutos)+'. ¡Hasta la próxima!';
+    }
+    render();
+  }).catch(function(e){ st.cargando = false; st.msgOk = false; st.msg = 'Sin conexión. Probá de nuevo.'; render(); console.warn(e); });
+}
+function salir(){
+  if(!confirm('¿Salís de este celu? Para volver a entrar vas a necesitar tu PIN.')) return;
+  llave(null); st.datos = null; st.msg = ''; render();
+}
+function tic(){
+  var el = document.getElementById('reloj'); if(!el) return;
+  var min = Math.floor((Date.now() - Number(el.getAttribute('data-ts'))) / 60000);
+  el.textContent = Math.floor(min/60)+':'+String(min%60).padStart(2,'0');
+}
+setInterval(tic, 20000);
+function actualizar(){
+  if(!llave()) return render();
+  llamar('estado').then(function(r){
+    if(r.motivo === 'salio'){ llave(null); st.datos = null; return render(); }
+    if(r.ok) st.datos = r;
+    render();
+  }).catch(function(){ render(); });
+}
+document.addEventListener('visibilitychange', function(){ if(!document.hidden) actualizar(); });
+actualizar();
+</script>
+</body></html>

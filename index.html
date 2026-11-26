@@ -5100,6 +5100,13 @@ body.night-on{background:#080005}
           </div>
           <div class="recep-toggle-switch" id="emCtrlStockToggle" onclick="this.classList.toggle('on')"></div>
         </div>
+        <!-- Celu de asistencia (link /llegue/) -->
+        <div class="recep-toggle" id="emCeluAsisFila" style="display:none">
+          <div style="flex:1">
+            <div style="font-family:'Oswald',sans-serif;font-size:.78rem;letter-spacing:1px;text-transform:uppercase;color:var(--white)">📱 Celu de asistencia</div>
+            <div id="emCeluAsis" style="font-size:.68rem;color:var(--gray);margin-top:2px">—</div>
+          </div>
+        </div>
         <!-- Herramientas que ve en el menú 🧰 Herramientas -->
         <div id="emHerrTitulo" style="font-family:'Oswald',sans-serif;font-size:.7rem;letter-spacing:2px;color:var(--gold);text-transform:uppercase;margin:14px 0 4px">🧰 Herramientas que ve</div>
         <div class="recep-toggle">
@@ -8423,6 +8430,7 @@ function guardarSesionActiva() {
       rol: currentEmp.rol || 'empleado',
       efectivoInicial: currentEmp.efectivoInicial || 0,
       caja: cajaTurnoActual(),
+      llegada: currentEmp.llegada || null,
       reparaciones: window.__lrSesionReparaciones || 0,
       ultimaReparacion: window.__lrSesionUltimaReparacion || null
     });
@@ -11940,7 +11948,7 @@ function startSessionTimer() {
   if(badge) badge.classList.add('active');
   _sessionInterval = setInterval(function(){
     if(!currentEmp || !currentEmp.turnoInicio) return;
-    var elapsed = Math.floor((Date.now() - new Date(currentEmp.turnoInicio).getTime()) / 1000);
+    var elapsed = Math.floor((Date.now() - new Date(currentEmp.llegada || currentEmp.turnoInicio).getTime()) / 1000);
     var h = Math.floor(elapsed/3600);
     var m = Math.floor((elapsed%3600)/60);
     var s = elapsed % 60;
@@ -12032,7 +12040,132 @@ function confirmarEfectivoInicial() {
   actualizarBadgeMensajes();
   if(typeof mostrarMensajesAlIniciar==='function') mostrarMensajesAlIniciar();
   guardarSesionActiva();
+  tomarLlegadaDelCelu();
 }
+
+// ── ASISTENCIA EN EL ADMIN ────────────────────────────────────────────────
+// Quiénes marcaron "Llegué" en su celu y no tienen turno de caja (repositor,
+// mantenimiento, el que atiende sin caja). Si alguien se olvidó de marcar
+// "Me voy", el dueño le marca la salida desde acá.
+window.__lrAsistAbiertas = window.__lrAsistAbiertas || [];
+function escucharAsistencias(){
+  if(window.__lrAsistEscucha || !window.__lrDB) return;
+  window.__lrAsistEscucha = true;
+  window.__lrDB.collection('asistencias').where('abierta', '==', true).onSnapshot(function(snap){
+    var a = []; snap.forEach(function(d){ var x = d.data(); x._id = d.id; a.push(x); });
+    a.sort(function(x, y){ return (x.ts || 0) - (y.ts || 0); });
+    var antes = JSON.stringify(window.__lrAsistAbiertas.map(function(x){ return x._id+(x.cajaTurno||''); }));
+    window.__lrAsistAbiertas = a;
+    if(JSON.stringify(a.map(function(x){ return x._id+(x.cajaTurno||''); })) !== antes){
+      try{ var pd = document.getElementById('pane-dashboard'); if(pd && pd.classList.contains('active') && pd.offsetParent) renderDashboard(); }catch(e){}
+    }
+  }, function(e){ window.__lrAsistEscucha = false; console.warn('Asistencias', e); });
+}
+function htmlAsistenciaSinCaja(){
+  var l = (window.__lrAsistAbiertas || []).filter(function(x){ return !x.cajaTurno; });
+  if(!l.length) return '';
+  var h2 = function(iso){ return new Date(iso).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false }); };
+  return '<div style="background:var(--card);border:1px solid rgba(34,197,94,.4);border-radius:8px;padding:10px 14px;margin-bottom:10px">'+
+    '<div style="font-family:Oswald,sans-serif;font-size:.72rem;letter-spacing:1.5px;color:var(--green);text-transform:uppercase;margin-bottom:4px">📱 En el local sin caja ('+l.length+')</div>'+
+    l.map(function(x){
+      var min = Math.round((Date.now() - (x.ts || Date.now())) / 60000), viejo = min > 14*60;
+      return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-top:1px solid rgba(255,255,255,.05);font-size:.8rem">'+
+        '<span><b style="color:var(--white)">'+escBaja(x.empleado)+'</b> <span style="color:var(--gray)">· llegó '+h2(x.llegada)+' · hace '+Math.floor(min/60)+' h '+String(min%60).padStart(2,'0')+' m</span>'+(viejo ? ' <span style="color:var(--red)">⚠ ¿se olvidó de marcar la salida?</span>' : '')+'</span>'+
+        (esEquipoDueno() ? '<button onclick="marcarSalidaAsistencia(\''+escBaja(x._id)+'\')" style="background:none;border:1px solid var(--border);color:var(--gray);border-radius:5px;padding:4px 9px;font-size:.68rem;cursor:pointer;white-space:nowrap">Marcar salida</button>' : '')+
+      '</div>';
+    }).join('')+'</div>';
+}
+function marcarSalidaAsistencia(id){
+  var x = (window.__lrAsistAbiertas || []).find(function(a){ return a._id === id; });
+  if(!x || !esEquipoDueno()) return;
+  var sug = new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false });
+  var t = prompt('¿A qué hora se fue '+x.empleado+'? (llegó a las '+new Date(x.llegada).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false })+')\nEscribila así: 22:30', sug);
+  if(t === null) return;
+  var m = String(t).trim().match(/^(\d{1,2})[:.](\d{2})$/);
+  if(!m){ showToast('Escribí la hora así: 22:30', true); return; }
+  var lleg = new Date(x.llegada), sal = new Date(lleg);
+  sal.setHours(+m[1], +m[2], 0, 0);
+  if(sal <= lleg) sal = new Date(sal.getTime() + 86400000);   // pasó la medianoche
+  if(sal > new Date(Date.now() + 5*60000)){ showToast('Esa hora todavía no llegó', true); return; }
+  var min = Math.round((sal - lleg) / 60000);
+  var hh = function(d){ return d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false }); };
+  askConfirm(x.empleado+': de '+hh(lleg)+' a '+hh(sal)+' = '+Math.floor(min/60)+' h '+(min%60)+' m.\n\nSe suma a sus horas (como horas cargadas a mano). ¿Confirmás?').then(function(ok){
+    if(!ok) return;
+    window.__lrDB.collection('asistencias').doc(id).update({ abierta: false, salida: sal.toISOString(), minutos: min, salidaPor: currentEmp ? currentEmp.nombre : 'Admin' }).then(function(){
+      var lista = horasManualesDe(x.empleado).slice();
+      if(!lista.some(function(h){ return h.id === 'asis_'+id; })){
+        lista.push({ id: 'asis_'+id, fecha: x.llegada, minutos: min, origen: 'celu', cargado: new Date().toISOString(), nota: '📱 Llegó '+hh(lleg)+' · salida marcada por el local '+hh(sal) });
+        guardarHorasManuales(x.empleado, lista);
+      }
+      showToast('✓ Salida de '+x.empleado+' marcada');
+    }).catch(function(e){ console.error(e); showToast('❌ No se pudo (revisá la conexión)', true); });
+  });
+}
+// En la ficha del empleado: ¿tiene un celu vinculado para marcar la llegada?
+function pintarCeluAsistencia(nombre){
+  var fila = document.getElementById('emCeluAsisFila'), el = document.getElementById('emCeluAsis');
+  if(!fila || !el || !window.__lrDB) return;
+  fila.style.display = '';
+  el.textContent = 'Revisando…';
+  window.__lrDB.collection('asistenciaCelus').doc(String(nombre).replace(/\//g,'-')).get().then(function(d){
+    if(!d.exists){ el.innerHTML = 'Sin celu vinculado. Se vincula solo la primera vez que entra a <b>limayrock24.github.io/llegue/</b> con su PIN.'; return; }
+    var x = d.data();
+    el.innerHTML = '✓ Vinculado desde el '+new Date(x.desde).toLocaleDateString('es-AR')+
+      ' <button onclick="event.stopPropagation();desvincularCeluAsistencia(\''+String(nombre).replace(/'/g,"\\'").replace(/"/g,'&quot;')+'\')" style="margin-left:6px;background:none;border:1px solid var(--border);color:var(--gray);border-radius:4px;padding:2px 8px;font-size:.66rem;cursor:pointer">Desvincular (cambió de celu)</button>';
+  }).catch(function(){ el.textContent = 'No se pudo revisar (sin conexión)'; });
+}
+// Desvincular el celu de asistencia de un empleado (para que pueda usar otro).
+function desvincularCeluAsistencia(nombre){
+  askConfirm('¿Desvinculás el celu de asistencia de '+nombre+'?\n\nLa próxima vez va a poder entrar con su PIN desde otro celu.').then(function(ok){
+    if(!ok) return;
+    window.__lrDB.collection('asistenciaCelus').doc(String(nombre).replace(/\//g,'-')).delete()
+      .then(function(){ showToast('✓ Celu de '+nombre+' desvinculado'); var b = document.getElementById('emCeluAsis'); if(b) b.innerHTML = '<span style="color:var(--gray)">Sin celu vinculado</span>'; })
+      .catch(function(e){ console.error(e); showToast('❌ No se pudo (revisá la conexión)', true); });
+  });
+}
+
+// ── LLEGADA MARCADA DESDE EL CELU (link /llegue/) ──────────────────────────
+// Si el empleado marcó "Llegué" en su celu, el turno toma esa hora para sus
+// HORAS (el reloj y la liquidación cuentan desde la llegada). La plata de la
+// caja (el arqueo) sigue contando desde que se abrió: así no se mezcla con lo
+// que vendió el compañero del turno anterior antes de cerrar.
+var LLEGADA_HORAS_MAX = 14;
+function tomarLlegadaDelCelu(){
+  if(!currentEmp || !currentEmp.turnoInicio || currentEmp.llegada || !window.__lrDB || window.__lrEsPuesto) return;
+  var emp = currentEmp, ini = new Date(emp.turnoInicio).getTime();
+  window.__lrDB.collection('asistencias').where('empleado', '==', emp.nombre).where('abierta', '==', true).get().then(function(snap){
+    var mejor = null;
+    snap.forEach(function(d){ var x = d.data(); if(!x || x.cajaTurno) return; if(x.ts <= ini + 60000 && ini - x.ts < LLEGADA_HORAS_MAX*3600000 && (!mejor || x.ts > mejor.x.ts)) mejor = { ref: d.ref, x: x }; });
+    if(!mejor || currentEmp !== emp) return;
+    emp.llegada = mejor.x.llegada;
+    mejor.ref.update({ cajaTurno: emp.turnoInicio, caja: cajaTurnoActual() }).catch(function(e){ console.warn('Asistencia', e); });
+    guardarSesionActiva();
+    startSessionTimer();
+    var min = Math.round((ini - mejor.x.ts) / 60000);
+    showToast('📱 Llegaste a las '+new Date(mejor.x.llegada).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false })+(min > 0 ? ': tu turno ya lleva '+min+' min' : ''));
+  }).catch(function(e){ console.warn('Asistencia', e); });
+}
+// Al cerrar el turno se cierra también la llegada del celu.
+function cerrarLlegadaDelCelu(emp, horaFin){
+  if(!emp || !emp.turnoInicio || !window.__lrDB) return;
+  window.__lrDB.collection('asistencias').where('empleado', '==', emp.nombre).where('abierta', '==', true).get().then(function(snap){
+    snap.forEach(function(d){
+      var x = d.data(); if(!x || x.cajaTurno !== emp.turnoInicio) return;
+      d.ref.update({ abierta: false, salida: horaFin, minutos: Math.round((new Date(horaFin) - new Date(x.llegada)) / 60000), cierre: horaFin }).catch(function(){});
+    });
+  }).catch(function(){});
+}
+// Las cajas avisan cada 10 minutos desde qué dirección de internet salen: es
+// la del Wi-Fi del local, contra la que se compara el celu al marcar "Llegué".
+function avisarRedDelLocal(){
+  try{
+    if(window.__lrEsPanelAdmin || /LimayRockAdminApp/.test(navigator.userAgent)) return;
+    if(String(window.__lrUsuario || '').toLowerCase() !== 'local@limayrock.app') return;
+    _lrFuncion('asistenciaRed').then(function(fnRed){ return fnRed({ suc: window.__lrSucursal === 2 ? 2 : 1 }); }).catch(function(){});
+  }catch(e){}
+}
+setTimeout(avisarRedDelLocal, 20000);
+setInterval(avisarRedDelLocal, 10 * 60000);
 
 // ── ARQUEO DE CAJA ──────────────────────────────────────────────────────────
 
@@ -12351,13 +12484,17 @@ function confirmarArqueoYCerrar() {
   var ventasEfecBruto = ventasEfec;
   var horaInicio = currentEmp.turnoInicio || new Date().toISOString();
   var horaFin    = new Date().toISOString();
-  var durMinutos = Math.round((new Date(horaFin) - new Date(horaInicio)) / 60000);
+  // Las horas cuentan desde la llegada marcada en el celu (si la hubo); la
+  // caja (horaInicio) sigue siendo desde que se abrió.
+  var llegadaCelu = (currentEmp.llegada && new Date(currentEmp.llegada) < new Date(horaInicio)) ? currentEmp.llegada : null;
+  var durMinutos = Math.round((new Date(horaFin) - new Date(llegadaCelu || horaInicio)) / 60000);
   cierres.push({
     empleado:   currentEmp.nombre,
     caja:       miCaja,
     turno:      turnoActual(),
     horaInicio: horaInicio,
     horaFin:    horaFin,
+    llegada:    llegadaCelu,
     durMinutos: durMinutos,
     fecha:      horaFin,
     cantVentas: ventasTurno.length,
@@ -12398,6 +12535,7 @@ function confirmarArqueoYCerrar() {
   document.getElementById('arqueoModal').classList.remove('open');
   autoSaveNow();
 
+  cerrarLlegadaDelCelu(currentEmp, horaFin);
   // Resetear sesión
   var borradoSesion = limpiarSesionActiva();
   var rBtn2=document.getElementById('btnRetiroCaja'); if(rBtn2) rBtn2.style.display='none';
@@ -29360,11 +29498,11 @@ function renderDashboard() {
         '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">'+
           '<div>'+(variasCajas ? '<span style="background:var(--gold);color:var(--black);font-family:Oswald,sans-serif;font-weight:700;letter-spacing:1px;border-radius:4px;padding:2px 8px;margin-right:6px">CAJA '+cajaSes+'</span>' : '')+'<span style="color:var(--green);font-weight:700">🟢 Turno abierto</span> — '+
           '<b style="color:var(--white)">'+sesionViva.nombre+'</b> · '+(sesionViva.turno||'')+
-          ' · desde las '+new Date(sesionViva.turnoInicio).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})+
+          (sesionViva.llegada ? ' · 📱 llegó '+new Date(sesionViva.llegada).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})+' · abrió caja '+new Date(sesionViva.turnoInicio).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'}) : ' · desde las '+new Date(sesionViva.turnoInicio).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'}))+
           ' · abrió caja con '+fmt(sesionViva.efectivoInicial||0)+
           (sesionViva.demo ? '' : ' <button onclick="event.stopPropagation();abrirCorreccionEfectivoInicial(\''+nombreEmp.replace(/'/g,"\\'")+'\')" style="background:none;border:1px solid rgba(244,180,0,.4);color:var(--gold);border-radius:5px;padding:2px 8px;font-family:Oswald,sans-serif;font-size:.62rem;letter-spacing:.5px;cursor:pointer;margin-left:4px">🖊 Corregir</button>')+
           '</div>'+
-          '<div class="turnoVivoClock" data-inicio="'+inicioTs+'" style="font-family:Oswald,sans-serif;font-size:1.1rem;color:var(--gold);font-weight:700">--:--</div>'+
+          '<div class="turnoVivoClock" data-inicio="'+(sesionViva.llegada ? new Date(sesionViva.llegada).getTime() : inicioTs)+'" style="font-family:Oswald,sans-serif;font-size:1.1rem;color:var(--gold);font-weight:700">--:--</div>'+
         '</div>'+
         avisoFantasma+
         '<div style="display:flex;justify-content:space-between;align-items:center;background:var(--dark);border-radius:6px;padding:8px 10px;margin-bottom:8px">'+
@@ -29428,7 +29566,8 @@ function renderDashboard() {
   var avisoHist = (window.__lrAppLiviana && !window.__lrHistorialCompleto)
     ? '<div style="font-size:.72rem;color:var(--gray);margin:-2px 0 8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">📚 Para abrir rápido se muestran los últimos 45 días. Si elegís un período más viejo, se trae solo. <button onclick="pedirHistorialCompleto()" style="background:none;border:1px solid var(--border);color:var(--gray);border-radius:12px;padding:2px 10px;font-size:.68rem;cursor:pointer">Traer todo el historial</button></div>'
     : '';
-  el.innerHTML = avisoSinConfirmar + avisoHist + tableroHtml() + (avisoTurnoFantasma ? avisoTurnoFantasma : turnoVivoHtml) + retiroBtn +
+  escucharAsistencias();
+  el.innerHTML = avisoSinConfirmar + avisoHist + tableroHtml() + htmlAsistenciaSinCaja() + (avisoTurnoFantasma ? avisoTurnoFantasma : turnoVivoHtml) + retiroBtn +
     '<div class="dash-grid">'+
       dc('green full centrado','ventas',
         dv('💰 Neto cobrado hoy', fmt(netoReal), 'green',
@@ -31527,6 +31666,7 @@ function abrirEmpModal(idx) {
     if(stockSw) stockSw.classList.toggle('on', !!emp.accesoStock);
     var ctrlSw = document.getElementById('emCtrlStockToggle');
     if(ctrlSw) ctrlSw.classList.toggle('on', !!emp.accesoControlStock);
+    pintarCeluAsistencia(emp.nombre);
     if(delivSw) delivSw.classList.toggle('on', !!emp.accesoDelivery);
     if(consumoDelivSw) consumoDelivSw.classList.toggle('on', !!emp.permiteConsumo);
     [['emPermCargaToggle','permCargaVirtual'],['emPermCambioToggle','permCambio'],['emPermAnularToggle','permAnular']].forEach(function(p){
@@ -31537,6 +31677,7 @@ function abrirEmpModal(idx) {
       var sw = document.getElementById(id); if(sw) sw.classList.add('on');
     });
     var ctrlSw0 = document.getElementById('emCtrlStockToggle'); if(ctrlSw0) ctrlSw0.classList.remove('on');
+    var celuF0 = document.getElementById('emCeluAsisFila'); if(celuF0) celuF0.style.display = 'none';
     document.getElementById('emNombre').value = '';
     _emPinBuf = '';
     _emRol    = 'empleado';
