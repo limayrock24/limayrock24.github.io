@@ -1163,14 +1163,16 @@ exports.mpBuscarEgreso = onCall({ region: REGION, secrets: [MP_ACCESS_TOKEN] }, 
 });
 
 // ── ASISTENCIA DESDE EL CELU ("Llegué" / "Me voy") ────────────────────────
-// Link /llegue/: cada empleado marca desde su celu cuando llega al local. Las
-// horas cuentan desde ahí, aunque abra la caja más tarde (cuando la abre, la
-// caja toma esa llegada) o aunque no abra caja (repositor, mantenimiento, el
-// que atiende sin caja): ese marca también "Me voy" y sus horas se suman como
-// "horas cargadas a mano", que ya se liquidan y se pagan como un turno más.
-//  • Solo se puede marcar conectado al Wi-Fi del local: la dirección de
-//    internet del celu tiene que ser la misma que la de las cajas del local
-//    (las cajas la avisan solas cada pocos minutos, ver asistenciaRed).
+// Link /llegue/ (una sola app para los dos locales): cada empleado entra con
+// su PIN, toca "Llegué" eligiendo a qué local llegó y, al irse, "Me voy".
+//  • Las horas cuentan desde la llegada. Si abre caja, la caja toma esa hora
+//    (su cierre cuenta desde la llegada). Si después de cerrar la caja se
+//    queda reponiendo o atendiendo, lo que se queda hasta "Me voy" se suma
+//    aparte. Si no usa caja, todo va de la llegada a "Me voy". Lo que no es
+//    de un cierre de caja va como "horas cargadas a mano" (se liquida igual).
+//  • Solo se puede marcar conectado al Wi-Fi de ESE local: la dirección de
+//    internet del celu tiene que ser la de las cajas de ese local (las cajas
+//    la avisan solas cada pocos minutos, ver asistenciaRed).
 //  • El celu queda vinculado al empleado la primera vez (nadie marca por otro
 //    con su PIN). Para cambiar de celu, el dueño lo desvincula en el admin.
 //  • El celu ve solo lo suyo: turnos, horas y consumos del mes. Nada de plata
@@ -1178,6 +1180,7 @@ exports.mpBuscarEgreso = onCall({ region: REGION, secrets: [MP_ACCESS_TOKEN] }, 
 const ASIS_RED_HORAS = 3;          // cuánto vale la dirección que avisó la caja
 const ASIS_DIAS_HIST = 62;         // historial que ve el empleado
 function _asisPref(suc) { return Number(suc) === 2 ? 'l2_' : ''; }
+function _asisLocales(emp) { const l = (emp && Array.isArray(emp.locales) && emp.locales.length) ? emp.locales.map(Number).filter(x => x === 1 || x === 2) : [1]; return l.length ? l : [1]; }
 function _asisIp(req) {
   const h = (req.rawRequest && req.rawRequest.headers) || {};
   const xf = String(h['x-forwarded-for'] || '').split(',')[0].trim();
@@ -1197,52 +1200,61 @@ function _asisMismaRed(a, b) {
   }
   return false;
 }
-function _asisFechaAR(ms) {
-  const d = new Date(ms - 3 * 3600000);   // Argentina (UTC-3, sin horario de verano)
-  return d.toISOString().slice(0, 10);
-}
+function _asisFechaAR(ms) { return new Date(ms - 3 * 3600000).toISOString().slice(0, 10); }   // Argentina: UTC-3
 function _asisHora(ms) { return new Date(ms).toLocaleTimeString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', hour: '2-digit', minute: '2-digit', hour12: false }); }
-async function _asisDatosEmpleado(p, nombre) {
+async function _asisAbierta(nombre, locales) {
+  let ab = null;
+  for (const suc of locales) {
+    const q = await db.collection(_asisPref(suc) + 'asistencias').where('empleado', '==', nombre).where('abierta', '==', true).get();
+    q.forEach(d => { const x = d.data(); if (!ab || x.ts > ab.ts) ab = { id: d.id, suc, llegada: x.llegada, ts: x.ts, cajaTurno: x.cajaTurno || null, cajaCerrada: x.cajaCerrada || null, caja: x.caja || null }; });
+  }
+  return ab;
+}
+async function _asisDatosEmpleado(nombre, locales) {
   const desde = Date.now() - ASIS_DIAS_HIST * 86400000;
-  const [abiertas, cierres, priv, cons] = await Promise.all([
-    db.collection(p + 'asistencias').where('empleado', '==', nombre).where('abierta', '==', true).get(),
-    db.collection(p + 'cierres').where('empleado', '==', nombre).get(),
-    db.collection(p + 'empleadosPriv').doc(nombre).get(),
-    db.collection(p + 'consumos').where('empleado', '==', nombre).get()
-  ]);
-  let abierta = null;
-  abiertas.forEach(d => { const x = d.data(); if (!abierta || x.ts > abierta.ts) abierta = { id: d.id, llegada: x.llegada, ts: x.ts, cajaTurno: x.cajaTurno || null, caja: x.caja || null }; });
-  const turnos = [];
-  cierres.forEach(d => {
-    const c = d.data(); const f = new Date(c.horaFin || c.fecha).getTime();
-    if (!(f >= desde)) return;
-    turnos.push({ fecha: c.horaFin || c.fecha, llegada: c.llegada || null, inicio: c.horaInicio || null, fin: c.horaFin || null, min: Math.round(c.durMinutos || 0), caja: c.caja || 1, tipo: 'caja' });
-  });
-  const pv = priv.exists ? priv.data() : {};
-  (Array.isArray(pv.horasManuales) ? pv.horasManuales : []).forEach(h => {
-    const f = new Date(h.fecha).getTime();
-    if (!(f >= desde)) return;
-    turnos.push({ fecha: h.fecha, min: Math.round(Number(h.minutos) || 0), nota: h.nota || '', tipo: h.origen === 'celu' ? 'celu' : 'mano' });
-  });
-  turnos.sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
   const mesAR = _asisFechaAR(Date.now()).slice(0, 7);
-  const consumos = [];
-  cons.forEach(d => {
-    const c = d.data();
-    if (!c || c.tipo !== 'empleado' || !c.fecha || _asisFechaAR(new Date(c.fecha).getTime()).slice(0, 7) !== mesAR) return;
-    consumos.push({ fecha: c.fecha, total: Number(c.total) || 0, items: (c.items || []).map(i => (i.name || i.nombre || '') + ' ×' + (i.qty || i.cantidad || 1)).join(', ') });
-  });
+  const turnos = [], consumos = [];
+  for (const suc of locales) {
+    const p = _asisPref(suc);
+    const [cierres, priv, cons] = await Promise.all([
+      db.collection(p + 'cierres').where('empleado', '==', nombre).get(),
+      db.collection(p + 'empleadosPriv').doc(nombre).get(),
+      db.collection(p + 'consumos').where('empleado', '==', nombre).get()
+    ]);
+    cierres.forEach(d => {
+      const c = d.data(); const f = new Date(c.horaFin || c.fecha).getTime();
+      if (!(f >= desde)) return;
+      turnos.push({ suc, fecha: c.horaFin || c.fecha, llegada: c.llegada || null, inicio: c.horaInicio || null, fin: c.horaFin || null, min: Math.round(c.durMinutos || 0), caja: c.caja || 1, tipo: 'caja' });
+    });
+    const pv = priv.exists ? priv.data() : {};
+    (Array.isArray(pv.horasManuales) ? pv.horasManuales : []).forEach(h => {
+      const f = new Date(h.fecha).getTime();
+      if (!(f >= desde)) return;
+      turnos.push({ suc, fecha: h.fecha, min: Math.round(Number(h.minutos) || 0), nota: h.nota || '', tipo: h.origen === 'celu' ? 'celu' : 'mano' });
+    });
+    cons.forEach(d => {
+      const c = d.data();
+      if (!c || c.tipo !== 'empleado' || !c.fecha || _asisFechaAR(new Date(c.fecha).getTime()).slice(0, 7) !== mesAR) return;
+      consumos.push({ suc, fecha: c.fecha, total: Number(c.total) || 0, items: (c.items || []).map(i => (i.name || i.nombre || '') + ' ×' + (i.qty || i.cantidad || 1)).join(', ') });
+    });
+  }
+  turnos.sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
   consumos.sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
-  return { nombre, abierta, turnos: turnos.slice(0, 60), consumos, totalConsumos: consumos.reduce((s, c) => s + c.total, 0) };
+  return { nombre, locales, abierta: await _asisAbierta(nombre, locales), turnos: turnos.slice(0, 80), consumos, totalConsumos: consumos.reduce((s, c) => s + c.total, 0) };
 }
 
 exports.asistencia = onCall({ region: REGION }, async (req) => {
   const d = req.data || {};
-  const suc = Number(d.suc) === 2 ? 2 : 1, p = _asisPref(suc);
   const disp = idSeguroDoc(d.disp);
   if (!disp || disp.length < 8) throw new HttpsError('invalid-argument', 'Falta el identificador del celu');
   const accion = String(d.accion || 'estado');
   const ahora = Date.now();
+  const buscarEmp = async (filtro) => {
+    const emps = await db.collection('empleados').get();
+    let emp = null;
+    emps.forEach(doc => { const e = doc.data(); if (!emp && e && e.activo !== false && e.rol !== 'repartidor' && filtro(e)) emp = e; });
+    return emp;
+  };
 
   // ── Entrar con el PIN (la primera vez, o después de que lo desvincularon) ──
   if (accion === 'entrar') {
@@ -1251,13 +1263,7 @@ exports.asistencia = onCall({ region: REGION }, async (req) => {
     if (int.bloqueadoHasta && int.bloqueadoHasta > ahora) return { ok: false, motivo: 'bloqueado', espera: Math.ceil((int.bloqueadoHasta - ahora) / 1000) };
     const pin = String(d.pin || '');
     if (!/^\d{4}$/.test(pin)) throw new HttpsError('invalid-argument', 'PIN inválido');
-    const emps = await db.collection(p + 'empleados').get();
-    let emp = null, idEmp = null;
-    emps.forEach(doc => {
-      const e = doc.data();
-      if (!emp && e && String(e.pin) === pin && e.activo !== false && e.rol !== 'repartidor') { emp = e; idEmp = doc.id; }
-    });
-    if (emp && Array.isArray(emp.locales) && emp.locales.length && emp.locales.indexOf(suc) === -1) emp = null;
+    const emp = await buscarEmp(e => String(e.pin) === pin);
     if (!emp) {
       const fallos = (int.fallos || 0) + 1;
       if (fallos >= INTENTOS_MAX) { await refInt.set({ fallos: 0, bloqueadoHasta: ahora + ESPERA_MS }); return { ok: false, motivo: 'bloqueado', espera: ESPERA_MS / 1000 }; }
@@ -1265,54 +1271,62 @@ exports.asistencia = onCall({ region: REGION }, async (req) => {
       return { ok: false, motivo: 'pin', quedan: INTENTOS_MAX - fallos };
     }
     await refInt.set({ fallos: 0, bloqueadoHasta: 0 });
-    const refV = db.collection(p + 'asistenciaCelus').doc(idSeguroDoc(emp.nombre));
+    const refV = db.collection('asistenciaCelus').doc(idSeguroDoc(emp.nombre));
     const v = await refV.get();
     if (v.exists && v.data().disp !== disp) return { ok: false, motivo: 'otroCelu' };
     const llave = v.exists ? v.data().llave : require('crypto').randomBytes(24).toString('hex');
     if (!v.exists) await refV.set({ empleado: emp.nombre, disp, llave, desde: new Date(ahora).toISOString(), modelo: String(d.modelo || '').slice(0, 120) });
-    return Object.assign({ ok: true, llave }, await _asisDatosEmpleado(p, emp.nombre));
+    return Object.assign({ ok: true, llave }, await _asisDatosEmpleado(emp.nombre, _asisLocales(emp)));
   }
 
   // ── El resto: con la llave que quedó guardada en el celu ──
   const llave = String(d.llave || '');
   if (!llave) return { ok: false, motivo: 'salio' };
-  const vs = await db.collection(p + 'asistenciaCelus').where('disp', '==', disp).where('llave', '==', llave).limit(1).get();
+  const vs = await db.collection('asistenciaCelus').where('disp', '==', disp).where('llave', '==', llave).limit(1).get();
   if (vs.empty) return { ok: false, motivo: 'salio' };
   const nombre = vs.docs[0].data().empleado;
+  const emp = await buscarEmp(e => e.nombre === nombre);
+  if (!emp) return { ok: false, motivo: 'salio' };
+  const locales = _asisLocales(emp);
 
-  if (accion === 'estado') return Object.assign({ ok: true }, await _asisDatosEmpleado(p, nombre));
+  if (accion === 'estado') return Object.assign({ ok: true }, await _asisDatosEmpleado(nombre, locales));
 
   if (accion === 'llegue') {
-    const datos = await _asisDatosEmpleado(p, nombre);
-    if (datos.abierta) return Object.assign({ ok: true, yaEstaba: true }, datos);
-    // ¿Está en el Wi-Fi del local?
+    const suc = Number(d.suc) === 2 ? 2 : 1, p = _asisPref(suc);
+    if (locales.indexOf(suc) === -1) return Object.assign({ ok: false, motivo: 'local' }, await _asisDatosEmpleado(nombre, locales));
+    const ab = await _asisAbierta(nombre, locales);
+    if (ab) return Object.assign({ ok: true, yaEstaba: true }, await _asisDatosEmpleado(nombre, locales));
+    // ¿Está en el Wi-Fi de ese local?
     const ip = _asisIp(req);
     const red = (await db.collection(p + 'asistenciaRed').doc('red').get()).data() || {};
     const vigentes = (red.ips || []).filter(x => x && ahora - x.ts < ASIS_RED_HORAS * 3600000);
-    if (!vigentes.length) return { ok: false, motivo: 'sinCaja' };
-    if (!vigentes.some(x => _asisMismaRed(x.ip, ip))) return { ok: false, motivo: 'red' };
+    if (!vigentes.length) return { ok: false, motivo: 'sinCaja', suc };
+    if (!vigentes.some(x => _asisMismaRed(x.ip, ip))) return { ok: false, motivo: 'red', suc };
     await db.collection(p + 'asistencias').doc(String(ahora) + '_' + idSeguroDoc(nombre).slice(0, 40)).set({
       empleado: nombre, llegada: new Date(ahora).toISOString(), ts: ahora, abierta: true, suc, disp, ip
     });
-    return Object.assign({ ok: true }, await _asisDatosEmpleado(p, nombre));
+    return Object.assign({ ok: true }, await _asisDatosEmpleado(nombre, locales));
   }
 
   if (accion === 'mevoy') {
-    const datos = await _asisDatosEmpleado(p, nombre);
-    const ab = datos.abierta;
-    if (!ab) return Object.assign({ ok: false, motivo: 'sinLlegada' }, datos);
-    if (ab.cajaTurno) return Object.assign({ ok: false, motivo: 'caja' }, datos);
-    const min = Math.max(1, Math.round((ahora - ab.ts) / 60000));
-    const refA = db.collection(p + 'asistencias').doc(ab.id);
-    await refA.update({ abierta: false, salida: new Date(ahora).toISOString(), minutos: min });
-    // Las horas van como "horas cargadas a mano" (se liquidan y se pagan igual).
-    await db.collection(p + 'empleadosPriv').doc(nombre).set({
-      horasManuales: FieldValue.arrayUnion({
-        id: 'asis_' + ab.id, fecha: ab.llegada, minutos: min, origen: 'celu', cargado: new Date(ahora).toISOString(),
-        nota: '📱 Llegó ' + _asisHora(ab.ts) + ' · se fue ' + _asisHora(ahora)
-      })
-    }, { merge: true });
-    return Object.assign({ ok: true, minutos: min }, await _asisDatosEmpleado(p, nombre));
+    const ab = await _asisAbierta(nombre, locales);
+    if (!ab) return Object.assign({ ok: false, motivo: 'sinLlegada' }, await _asisDatosEmpleado(nombre, locales));
+    if (ab.cajaTurno && !ab.cajaCerrada) return Object.assign({ ok: false, motivo: 'caja' }, await _asisDatosEmpleado(nombre, locales));
+    const p = _asisPref(ab.suc);
+    // Desde la llegada, o desde que cerró la caja (eso ya está en el cierre).
+    const base = ab.cajaCerrada ? new Date(ab.cajaCerrada).getTime() : ab.ts;
+    const min = Math.max(0, Math.round((ahora - base) / 60000));
+    await db.collection(p + 'asistencias').doc(ab.id).update({ abierta: false, salida: new Date(ahora).toISOString(), minutosExtra: ab.cajaCerrada ? min : null, minutos: ab.cajaCerrada ? null : min });
+    if (min > 0) {
+      await db.collection(p + 'empleadosPriv').doc(nombre).set({
+        horasManuales: FieldValue.arrayUnion({
+          id: 'asis_' + ab.id, fecha: new Date(base).toISOString(), minutos: min, origen: 'celu', cargado: new Date(ahora).toISOString(),
+          nota: ab.cajaCerrada ? '📱 Después de cerrar la caja: ' + _asisHora(base) + ' → ' + _asisHora(ahora) : '📱 Llegó ' + _asisHora(ab.ts) + ' · se fue ' + _asisHora(ahora)
+        })
+      }, { merge: true });
+    }
+    const totalMin = Math.round((ahora - ab.ts) / 60000);
+    return Object.assign({ ok: true, minutos: totalMin }, await _asisDatosEmpleado(nombre, locales));
   }
 
   throw new HttpsError('invalid-argument', 'Acción desconocida');

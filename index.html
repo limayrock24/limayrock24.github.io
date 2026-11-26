@@ -65,7 +65,7 @@
 // aparte, así nunca se mezcla con Limay Rock 1.
 window.__lrSucursal = /[?&]suc=2(&|$)/.test(location.search) ? 2 : 1;
 window.__lrSucNombre = window.__lrSucursal === 2 ? 'LIMAY ROCK 2' : 'LIMAY ROCK 1';
-window.__lrSucCalle = window.__lrSucursal === 2 ? 'Urquiza' : 'Pascual Puente';
+window.__lrSucCalle = window.__lrSucursal === 2 ? 'Mendoza' : 'Pascual Puente';
 // Link propio de la Caja 2 (/caja2/ abre esto con ?caja=2): ese link es
 // siempre la Caja 2, sin depender de lo que se haya elegido en el equipo.
 window.__lrCajaLink = /[?&]caja=2(&|$)/.test(location.search) ? 2 : null;
@@ -201,7 +201,7 @@ if(window.__lrSucursal === 2){
     (function(){
       // Los empleados son una sola lista para los dos locales (cada uno dice
       // en qué local trabaja); sus turnos, horas y cierres van en cada local.
-      var COMUNES = ['empleados', 'fcmTokens', 'dispositivos', 'avisosDelivery', 'seguimiento', 'opiniones', 'repartidoresPub', 'intentosPin', 'traspasos'];
+      var COMUNES = ['empleados', 'asistenciaCelus', 'fcmTokens', 'dispositivos', 'avisosDelivery', 'seguimiento', 'opiniones', 'repartidoresPub', 'intentosPin', 'traspasos'];
       var FP = firebase.firestore.Firestore.prototype;
       var map = function(p){ p = String(p); var seg = p.split('/')[0]; return (COMUNES.indexOf(seg) >= 0 || seg.indexOf('l2_') === 0) ? p : 'l2_' + p; };
       var oc = FP.collection, od = FP.doc;
@@ -12062,7 +12062,7 @@ function escucharAsistencias(){
   }, function(e){ window.__lrAsistEscucha = false; console.warn('Asistencias', e); });
 }
 function htmlAsistenciaSinCaja(){
-  var l = (window.__lrAsistAbiertas || []).filter(function(x){ return !x.cajaTurno; });
+  var l = (window.__lrAsistAbiertas || []).filter(function(x){ return !x.cajaTurno || x.cajaCerrada; });
   if(!l.length) return '';
   var h2 = function(iso){ return new Date(iso).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false }); };
   return '<div style="background:var(--card);border:1px solid rgba(34,197,94,.4);border-radius:8px;padding:10px 14px;margin-bottom:10px">'+
@@ -12070,7 +12070,7 @@ function htmlAsistenciaSinCaja(){
     l.map(function(x){
       var min = Math.round((Date.now() - (x.ts || Date.now())) / 60000), viejo = min > 14*60;
       return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-top:1px solid rgba(255,255,255,.05);font-size:.8rem">'+
-        '<span><b style="color:var(--white)">'+escBaja(x.empleado)+'</b> <span style="color:var(--gray)">· llegó '+h2(x.llegada)+' · hace '+Math.floor(min/60)+' h '+String(min%60).padStart(2,'0')+' m</span>'+(viejo ? ' <span style="color:var(--red)">⚠ ¿se olvidó de marcar la salida?</span>' : '')+'</span>'+
+        '<span><b style="color:var(--white)">'+escBaja(x.empleado)+'</b> <span style="color:var(--gray)">· llegó '+h2(x.llegada)+(x.cajaCerrada ? ' · cerró su caja '+h2(x.cajaCerrada)+', sigue en el local' : '')+' · hace '+Math.floor(min/60)+' h '+String(min%60).padStart(2,'0')+' m</span>'+(viejo ? ' <span style="color:var(--red)">⚠ ¿se olvidó de marcar la salida?</span>' : '')+'</span>'+
         (esEquipoDueno() ? '<button onclick="marcarSalidaAsistencia(\''+escBaja(x._id)+'\')" style="background:none;border:1px solid var(--border);color:var(--gray);border-radius:5px;padding:4px 9px;font-size:.68rem;cursor:pointer;white-space:nowrap">Marcar salida</button>' : '')+
       '</div>';
     }).join('')+'</div>';
@@ -12079,22 +12079,22 @@ function marcarSalidaAsistencia(id){
   var x = (window.__lrAsistAbiertas || []).find(function(a){ return a._id === id; });
   if(!x || !esEquipoDueno()) return;
   var sug = new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false });
-  var t = prompt('¿A qué hora se fue '+x.empleado+'? (llegó a las '+new Date(x.llegada).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false })+')\nEscribila así: 22:30', sug);
+  var t = prompt('¿A qué hora se fue '+x.empleado+'? ('+(x.cajaCerrada ? 'cerró su caja a las '+new Date(x.cajaCerrada).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false }) : 'llegó a las '+new Date(x.llegada).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false }))+')\nEscribila así: 22:30', sug);
   if(t === null) return;
   var m = String(t).trim().match(/^(\d{1,2})[:.](\d{2})$/);
   if(!m){ showToast('Escribí la hora así: 22:30', true); return; }
-  var lleg = new Date(x.llegada), sal = new Date(lleg);
+  var lleg = new Date(x.cajaCerrada || x.llegada), sal = new Date(lleg);
   sal.setHours(+m[1], +m[2], 0, 0);
   if(sal <= lleg) sal = new Date(sal.getTime() + 86400000);   // pasó la medianoche
   if(sal > new Date(Date.now() + 5*60000)){ showToast('Esa hora todavía no llegó', true); return; }
   var min = Math.round((sal - lleg) / 60000);
   var hh = function(d){ return d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false }); };
-  askConfirm(x.empleado+': de '+hh(lleg)+' a '+hh(sal)+' = '+Math.floor(min/60)+' h '+(min%60)+' m.\n\nSe suma a sus horas (como horas cargadas a mano). ¿Confirmás?').then(function(ok){
+  askConfirm(x.empleado+': de '+hh(lleg)+' a '+hh(sal)+' = '+Math.floor(min/60)+' h '+(min%60)+' m'+(x.cajaCerrada ? ' (después de cerrar la caja)' : '')+'.\n\nSe suma a sus horas (como horas cargadas a mano). ¿Confirmás?').then(function(ok){
     if(!ok) return;
-    window.__lrDB.collection('asistencias').doc(id).update({ abierta: false, salida: sal.toISOString(), minutos: min, salidaPor: currentEmp ? currentEmp.nombre : 'Admin' }).then(function(){
+    window.__lrDB.collection('asistencias').doc(id).update({ abierta: false, salida: sal.toISOString(), minutos: x.cajaCerrada ? null : min, minutosExtra: x.cajaCerrada ? min : null, salidaPor: currentEmp ? currentEmp.nombre : 'Admin' }).then(function(){
       var lista = horasManualesDe(x.empleado).slice();
       if(!lista.some(function(h){ return h.id === 'asis_'+id; })){
-        lista.push({ id: 'asis_'+id, fecha: x.llegada, minutos: min, origen: 'celu', cargado: new Date().toISOString(), nota: '📱 Llegó '+hh(lleg)+' · salida marcada por el local '+hh(sal) });
+        if(min > 0) lista.push({ id: 'asis_'+id, fecha: lleg.toISOString(), minutos: min, origen: 'celu', cargado: new Date().toISOString(), nota: (x.cajaCerrada ? '📱 Después de cerrar la caja: '+hh(lleg) : '📱 Llegó '+hh(lleg))+' · salida marcada por el local '+hh(sal) });
         guardarHorasManuales(x.empleado, lista);
       }
       showToast('✓ Salida de '+x.empleado+' marcada');
@@ -12135,23 +12135,30 @@ function tomarLlegadaDelCelu(){
   var emp = currentEmp, ini = new Date(emp.turnoInicio).getTime();
   window.__lrDB.collection('asistencias').where('empleado', '==', emp.nombre).where('abierta', '==', true).get().then(function(snap){
     var mejor = null;
-    snap.forEach(function(d){ var x = d.data(); if(!x || x.cajaTurno) return; if(x.ts <= ini + 60000 && ini - x.ts < LLEGADA_HORAS_MAX*3600000 && (!mejor || x.ts > mejor.x.ts)) mejor = { ref: d.ref, x: x }; });
+    snap.forEach(function(d){
+      var x = d.data(); if(!x || (x.cajaTurno && !x.cajaCerrada)) return;
+      // Si ya tuvo una caja en esta misma jornada, las horas siguen desde que la cerró.
+      var base = x.cajaCerrada ? new Date(x.cajaCerrada).getTime() : x.ts;
+      if(base <= ini + 60000 && ini - base < LLEGADA_HORAS_MAX*3600000 && (!mejor || base > mejor.base)) mejor = { ref: d.ref, x: x, base: base };
+    });
     if(!mejor || currentEmp !== emp) return;
-    emp.llegada = mejor.x.llegada;
-    mejor.ref.update({ cajaTurno: emp.turnoInicio, caja: cajaTurnoActual() }).catch(function(e){ console.warn('Asistencia', e); });
+    emp.llegada = new Date(mejor.base).toISOString();
+    mejor.ref.update({ cajaTurno: emp.turnoInicio, caja: cajaTurnoActual(), cajaCerrada: null }).catch(function(e){ console.warn('Asistencia', e); });
     guardarSesionActiva();
     startSessionTimer();
-    var min = Math.round((ini - mejor.x.ts) / 60000);
+    var min = Math.round((ini - mejor.base) / 60000);
     showToast('📱 Llegaste a las '+new Date(mejor.x.llegada).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false })+(min > 0 ? ': tu turno ya lleva '+min+' min' : ''));
   }).catch(function(e){ console.warn('Asistencia', e); });
 }
-// Al cerrar el turno se cierra también la llegada del celu.
+// Al cerrar el turno de caja, la jornada SIGUE abierta: puede quedarse
+// reponiendo o atendiendo sin caja. Se anota a qué hora cerró la caja (lo de
+// antes ya está en el cierre) y la jornada termina cuando toca "Me voy".
 function cerrarLlegadaDelCelu(emp, horaFin){
   if(!emp || !emp.turnoInicio || !window.__lrDB) return;
   window.__lrDB.collection('asistencias').where('empleado', '==', emp.nombre).where('abierta', '==', true).get().then(function(snap){
     snap.forEach(function(d){
       var x = d.data(); if(!x || x.cajaTurno !== emp.turnoInicio) return;
-      d.ref.update({ abierta: false, salida: horaFin, minutos: Math.round((new Date(horaFin) - new Date(x.llegada)) / 60000), cierre: horaFin }).catch(function(){});
+      d.ref.update({ cajaCerrada: horaFin }).catch(function(){});
     });
   }).catch(function(){});
 }
@@ -26328,7 +26335,7 @@ function exportarBalancePDF(){
 var XL_LIB = 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js';
 var XL_SRI = 'sha384-Pqp51FUN2/qzfxZxBCtF0stpc9ONI6MYZpVqmo8m20SoaQCzf+arZvACkLkirlPz';
 var XL_MON = '\\$#,##0;"($"#,##0\\);\\-';
-var XL_NOMBRES = { 1: 'Limay Rock - Pascual Puente', 2: 'Limay Rock - Urquiza' };
+var XL_NOMBRES = { 1: 'Limay Rock - Pascual Puente', 2: 'Limay Rock - Mendoza' };
 function _xlCargar(){
   if(window.ExcelJS) return Promise.resolve();
   return window._xlPromesa || (window._xlPromesa = new Promise(function(res, rej){

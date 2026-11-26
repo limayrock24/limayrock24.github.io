@@ -66,13 +66,14 @@ firebase.initializeApp({
   messagingSenderId: "391677998496",
   appId: "1:391677998496:web:e1b0550cf114a2fc39a0c5"
 });
-var SUC = /[?&]suc=2\b/.test(location.search) ? 2 : 1;
-var K_DISP = 'lr_asis_disp', K_LLAVE = 'lr_asis_llave_' + SUC;
+// Una sola app para los dos locales: al marcar la llegada se elige el local.
+var LOCALES = { 1: { nombre: 'Limay Rock 1', dir: 'Avenida Pascual Puente' }, 2: { nombre: 'Limay Rock 2', dir: 'Calle Mendoza' } };
+var K_DISP = 'lr_asis_disp', K_LLAVE = 'lr_asis_llave';
 var _fns = firebase.app().functions('southamerica-east1');
 // Simulador de pruebas (solo en la compu de desarrollo, nunca en el local).
 if(EMULADOR) _fns.useEmulator('127.0.0.1', 5001);
 var fn = _fns.httpsCallable('asistencia');
-var st = { pin: '', datos: null, tab: 'turnos', cargando: false, msg: '', msgOk: false };
+var st = { pin: '', datos: null, tab: 'turnos', cargando: false, msg: '', msgOk: false, eligiendo: false };
 function disp(){
   var d = null; try{ d = localStorage.getItem(K_DISP); }catch(e){}
   if(!d){ var a = new Uint8Array(16); crypto.getRandomValues(a); d = Array.prototype.map.call(a, function(x){ return ('0'+x.toString(16)).slice(-2); }).join(''); try{ localStorage.setItem(K_DISP, d); }catch(e){} }
@@ -85,26 +86,33 @@ function dia(iso){ return new Date(iso).toLocaleDateString('es-AR', { weekday: '
 function hm(min){ min = Math.max(0, Math.round(min || 0)); return Math.floor(min/60)+' h '+String(min%60).padStart(2,'0')+' m'; }
 function plata(n){ return '$ ' + Math.round(n || 0).toLocaleString('es-AR'); }
 function llamar(accion, extra){
-  var datos = Object.assign({ accion: accion, suc: SUC, disp: disp(), llave: llave() }, extra || {});
+  var datos = Object.assign({ accion: accion, disp: disp(), llave: llave() }, extra || {});
   return fn(datos).then(function(r){ return r.data || {}; });
 }
 function cab(){
-  return '<img class="logo" src="../logo.png" alt="Limay Rock"><div class="sub">Registro de asistencia</div><div class="local">Limay Rock '+SUC+'</div>';
+  return '<img class="logo" src="../logo.png" alt="Limay Rock"><div class="sub">Registro de asistencia</div>';
 }
 function render(){
   var app = document.getElementById('app');
   if(!llave() || !st.datos){ return renderPin(app); }
   var d = st.datos, ab = d.abierta;
   var h = cab()+'<div class="card"><div class="nombre">👤 '+esc(d.nombre)+'</div>';
-  if(!ab){
+  var locs = (d.locales && d.locales.length) ? d.locales : [1];
+  if(!ab && !st.eligiendo){
     h += '<div class="estado">No marcaste tu llegada.</div>'+
-      '<button class="big llegue" onclick="marcar(\'llegue\')"'+(st.cargando?' disabled':'')+'>✅ LLEGUÉ</button>'+
+      '<button class="big llegue" onclick="'+(locs.length > 1 ? 'st.eligiendo=true;st.msg=\'\';render()' : 'marcar(\'llegue\','+locs[0]+')')+'"'+(st.cargando?' disabled':'')+'>✅ LLEGUÉ</button>'+
       '<div class="nota">Marcalo apenas entrás al local, conectado al <b>Wi-Fi del local</b>. Tus horas cuentan desde ese momento, aunque abras la caja más tarde.</div>';
+  } else if(!ab){
+    h += '<div class="estado">¿A qué local llegaste?</div>'+
+      locs.map(function(n){ var L = LOCALES[n] || { nombre: 'Limay Rock '+n, dir: '' }; return '<button class="big llegue" style="font-size:1.25rem;padding:16px 10px" onclick="marcar(\'llegue\','+n+')"'+(st.cargando?' disabled':'')+'>'+L.nombre+'<span style="display:block;font-family:Barlow,sans-serif;font-size:.85rem;letter-spacing:0;font-weight:600;opacity:.85">('+L.dir+')</span></button>'; }).join('')+
+      '<button class="salir" style="margin-top:10px" onclick="st.eligiendo=false;render()">Cancelar</button>';
   } else {
-    h += '<div class="estado">Llegaste a las <b>'+hora(ab.llegada)+'</b></div><div class="reloj" id="reloj" data-ts="'+ab.ts+'">—</div>';
-    if(ab.cajaTurno) h += '<div class="nota">🖥 Tu turno está abierto en la <b>Caja '+(ab.caja || '')+'</b>. Tu jornada termina cuando cerrás el turno en la caja.</div>';
+    var L = LOCALES[ab.suc] || { nombre: 'Limay Rock '+ab.suc, dir: '' };
+    h += '<div class="estado">Llegaste a las <b>'+hora(ab.llegada)+'</b> a <b>'+L.nombre+'</b></div><div class="reloj" id="reloj" data-ts="'+ab.ts+'">—</div>';
+    if(ab.cajaTurno && !ab.cajaCerrada) h += '<div class="nota">🖥 Tenés tu turno abierto en la <b>Caja '+(ab.caja || '')+'</b>. Cuando cierres la caja, <b>acordate de tocar Me voy</b> al irte (si te quedás reponiendo o atendiendo, eso también cuenta).</div>';
     else h += '<button class="big mevoy" onclick="marcar(\'mevoy\')"'+(st.cargando?' disabled':'')+'>👋 ME VOY</button>'+
-      '<div class="nota">Si vas a abrir caja, no hace falta: al abrir tu turno, la caja toma tu hora de llegada. Si no usás caja, tocá <b>Me voy</b> al irte.</div>';
+      (ab.cajaCerrada ? '<div class="nota">Cerraste la caja a las <b>'+hora(ab.cajaCerrada)+'</b>. Si te quedás, tus horas siguen contando hasta que toques <b>Me voy</b>.</div>'
+        : '<div class="nota">Si abrís caja, la caja toma tu hora de llegada. Al irte, tocá siempre <b>Me voy</b>.</div>');
   }
   h += '<div class="msg '+(st.msgOk?'ok':'err')+'">'+esc(st.msg)+'</div></div>';
   h += '<div class="tabs"><button class="'+(st.tab==='turnos'?'on':'')+'" onclick="st.tab=\'turnos\';render()">🕐 Mis turnos</button><button class="'+(st.tab==='consumos'?'on':'')+'" onclick="st.tab=\'consumos\';render()">🍪 Mis consumos</button></div>';
@@ -117,6 +125,7 @@ function render(){
       var det = t.tipo === 'caja'
         ? (t.llegada ? 'Llegó '+hora(t.llegada)+' · caja '+hora(t.inicio) : 'Caja '+(t.caja||1)+' '+hora(t.inicio))+' → '+hora(t.fin)
         : (t.nota || (t.tipo === 'mano' ? 'Horas cargadas por el local' : ''));
+      if(locs.length > 1) det = (LOCALES[t.suc] ? LOCALES[t.suc].nombre : '')+' · '+det;
       return '<div class="fila"><span>'+dia(t.fecha)+'<small>'+esc(det)+'</small></span><b>'+hm(t.min)+'</b></div>';
     }).join('') || '<div class="nota">Todavía no hay turnos en los últimos dos meses.</div>';
   } else {
@@ -156,25 +165,27 @@ function entrar(){
     llave(r.llave); st.datos = r; st.msg = ''; render();
   }).catch(function(e){ st.cargando = false; st.pin = ''; st.msgOk = false; st.msg = 'Sin conexión. Probá de nuevo.'; render(); console.warn(e); });
 }
-function marcar(accion){
+function marcar(accion, suc){
   if(st.cargando) return;
   if(accion === 'mevoy' && !confirm('¿Terminás tu jornada ahora?')) return;
   st.cargando = true; st.msg = ''; render();
-  llamar(accion).then(function(r){
-    st.cargando = false;
+  llamar(accion, suc ? { suc: suc } : null).then(function(r){
+    st.cargando = false; st.eligiendo = false;
     if(r.motivo === 'salio'){ llave(null); st.datos = null; st.msg = 'Tu celu fue desvinculado: entrá de nuevo con tu PIN.'; st.msgOk = false; return render(); }
     if(r.nombre) st.datos = r;
     if(!r.ok){
       st.msgOk = false;
-      st.msg = r.motivo === 'red' ? '📶 Conectate al Wi-Fi del local para marcar (con datos móviles no se puede).'
-        : r.motivo === 'sinCaja' ? 'No se pudo confirmar que estés en el local: tiene que haber una caja prendida. Avisale al encargado.'
-        : r.motivo === 'caja' ? 'Tenés el turno abierto en la caja: tu jornada se cierra al cerrar el turno ahí.'
+      var nl = (suc && LOCALES[suc]) ? LOCALES[suc].nombre : 'el local';
+      st.msg = r.motivo === 'red' ? '📶 Conectate al Wi-Fi de '+nl+' para marcar (con datos móviles, o en otro local, no se puede).'
+        : r.motivo === 'sinCaja' ? 'No se pudo confirmar que estés en '+nl+': tiene que haber una caja prendida ahí. Avisale al encargado.'
+        : r.motivo === 'local' ? 'No estás habilitado para trabajar en '+nl+'. Pedile al encargado que te habilite.'
+        : r.motivo === 'caja' ? 'Primero cerrá tu turno en la caja, y después tocá Me voy.'
         : r.motivo === 'sinLlegada' ? 'No tenías una llegada marcada.'
         : 'No se pudo marcar. Probá de nuevo.';
     } else {
       st.msgOk = true;
       st.msg = accion === 'llegue' ? (r.yaEstaba ? 'Ya tenías la llegada marcada ✓' : '✅ Llegada marcada a las '+hora(r.abierta && r.abierta.llegada))
-        : '👋 Listo: trabajaste '+hm(r.minutos)+'. ¡Hasta la próxima!';
+        : '👋 Listo: hoy estuviste '+hm(r.minutos)+'. ¡Hasta la próxima!';
     }
     render();
   }).catch(function(e){ st.cargando = false; st.msgOk = false; st.msg = 'Sin conexión. Probá de nuevo.'; render(); console.warn(e); });
