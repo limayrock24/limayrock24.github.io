@@ -1177,6 +1177,11 @@ exports.mpBuscarEgreso = onCall({ region: REGION, secrets: [MP_ACCESS_TOKEN] }, 
 //    con su PIN). Para cambiar de celu, el dueño lo desvincula en el admin.
 //  • El celu ve solo lo suyo: turnos, horas y consumos del mes. Nada de plata
 //    del negocio. Los empleados no tienen acceso a la base: todo pasa por acá.
+// Desde qué día empieza a usarse (hora de Argentina). Antes de esa fecha se
+// puede instalar y entrar con el PIN, pero no se marca nada ni se muestra
+// nada anterior: el control de hasta ese día queda como estaba.
+const ASIS_DESDE = process.env.ASIS_DESDE || '2026-12-01';
+const ASIS_DESDE_TS = Date.parse(ASIS_DESDE + 'T00:00:00-03:00');
 const ASIS_RED_HORAS = 3;          // cuánto vale la dirección que avisó la caja
 const ASIS_DIAS_HIST = 62;         // historial que ve el empleado
 function _asisPref(suc) { return Number(suc) === 2 ? 'l2_' : ''; }
@@ -1211,7 +1216,7 @@ async function _asisAbierta(nombre, locales) {
   return ab;
 }
 async function _asisDatosEmpleado(nombre, locales) {
-  const desde = Date.now() - ASIS_DIAS_HIST * 86400000;
+  const desde = Math.max(Date.now() - ASIS_DIAS_HIST * 86400000, ASIS_DESDE_TS);
   const mesAR = _asisFechaAR(Date.now()).slice(0, 7);
   const turnos = [], consumos = [];
   for (const suc of locales) {
@@ -1234,13 +1239,13 @@ async function _asisDatosEmpleado(nombre, locales) {
     });
     cons.forEach(d => {
       const c = d.data();
-      if (!c || c.tipo !== 'empleado' || !c.fecha || _asisFechaAR(new Date(c.fecha).getTime()).slice(0, 7) !== mesAR) return;
+      if (!c || c.tipo !== 'empleado' || !c.fecha || new Date(c.fecha).getTime() < ASIS_DESDE_TS || _asisFechaAR(new Date(c.fecha).getTime()).slice(0, 7) !== mesAR) return;
       consumos.push({ suc, fecha: c.fecha, total: Number(c.total) || 0, items: (c.items || []).map(i => (i.name || i.nombre || '') + ' ×' + (i.qty || i.cantidad || 1)).join(', ') });
     });
   }
   turnos.sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
   consumos.sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
-  return { nombre, locales, abierta: await _asisAbierta(nombre, locales), turnos: turnos.slice(0, 80), consumos, totalConsumos: consumos.reduce((s, c) => s + c.total, 0) };
+  return { nombre, locales, empieza: Date.now() < ASIS_DESDE_TS ? ASIS_DESDE : null, abierta: await _asisAbierta(nombre, locales), turnos: turnos.slice(0, 80), consumos, totalConsumos: consumos.reduce((s, c) => s + c.total, 0) };
 }
 
 exports.asistencia = onCall({ region: REGION }, async (req) => {
@@ -1293,6 +1298,7 @@ exports.asistencia = onCall({ region: REGION }, async (req) => {
 
   if (accion === 'llegue') {
     const suc = Number(d.suc) === 2 ? 2 : 1, p = _asisPref(suc);
+    if (ahora < ASIS_DESDE_TS) return Object.assign({ ok: false, motivo: 'antes' }, await _asisDatosEmpleado(nombre, locales));
     if (locales.indexOf(suc) === -1) return Object.assign({ ok: false, motivo: 'local' }, await _asisDatosEmpleado(nombre, locales));
     const ab = await _asisAbierta(nombre, locales);
     if (ab) return Object.assign({ ok: true, yaEstaba: true }, await _asisDatosEmpleado(nombre, locales));
