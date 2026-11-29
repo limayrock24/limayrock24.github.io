@@ -1302,9 +1302,14 @@ exports.asistencia = onCall({ region: REGION }, async (req) => {
     const vigentes = (red.ips || []).filter(x => x && ahora - x.ts < ASIS_RED_HORAS * 3600000);
     if (!vigentes.length) return { ok: false, motivo: 'sinCaja', suc };
     if (!vigentes.some(x => _asisMismaRed(x.ip, ip))) return { ok: false, motivo: 'red', suc };
-    await db.collection(p + 'asistencias').doc(String(ahora) + '_' + idSeguroDoc(nombre).slice(0, 40)).set({
-      empleado: nombre, llegada: new Date(ahora).toISOString(), ts: ahora, abierta: true, suc, disp, ip
-    });
+    // Si ya tiene la caja abierta en este local (marcó tarde), la asistencia
+    // queda unida a ese turno: lo de la caja ya cuenta en el cierre, y "Me
+    // voy" solo suma lo que se quede DESPUÉS de cerrarla (sin contar doble).
+    const nueva = { empleado: nombre, llegada: new Date(ahora).toISOString(), ts: ahora, abierta: true, suc, disp, ip };
+    const ses = (await db.collection(p + 'sesionesActivas').doc(idSeguroDoc(nombre)).get()).data();
+    const tIni = ses && ses.turnoInicio ? new Date(ses.turnoInicio).getTime() : 0;
+    if (tIni && ahora - tIni < 16 * 3600000) { nueva.cajaTurno = ses.turnoInicio; nueva.caja = ses.caja || 1; nueva.cajaCerrada = null; }
+    await db.collection(p + 'asistencias').doc(String(ahora) + '_' + idSeguroDoc(nombre).slice(0, 40)).set(nueva);
     return Object.assign({ ok: true }, await _asisDatosEmpleado(nombre, locales));
   }
 
