@@ -1219,23 +1219,25 @@ async function _asisDatosEmpleado(nombre, locales) {
   const desde = Math.max(Date.now() - ASIS_DIAS_HIST * 86400000, ASIS_DESDE_TS);
   const mesAR = _asisFechaAR(Date.now()).slice(0, 7);
   const turnos = [], consumos = [];
+  // Horas a mano / del celu: un solo lugar para los dos locales (empleadosPriv
+  // de Limay 1, como lo lee el admin), cada una con su local (suc).
+  const priv = await db.collection('empleadosPriv').doc(nombre).get();
+  const pv = priv.exists ? priv.data() : {};
+  (Array.isArray(pv.horasManuales) ? pv.horasManuales : []).forEach(h => {
+    const f = new Date(h.fecha).getTime();
+    if (!(f >= desde)) return;
+    turnos.push({ suc: Number(h.suc) === 2 ? 2 : 1, fecha: h.fecha, min: Math.round(Number(h.minutos) || 0), nota: h.nota || '', tipo: h.origen === 'celu' ? 'celu' : 'mano' });
+  });
   for (const suc of locales) {
     const p = _asisPref(suc);
-    const [cierres, priv, cons] = await Promise.all([
+    const [cierres, cons] = await Promise.all([
       db.collection(p + 'cierres').where('empleado', '==', nombre).get(),
-      db.collection(p + 'empleadosPriv').doc(nombre).get(),
       db.collection(p + 'consumos').where('empleado', '==', nombre).get()
     ]);
     cierres.forEach(d => {
       const c = d.data(); const f = new Date(c.horaFin || c.fecha).getTime();
       if (!(f >= desde)) return;
       turnos.push({ suc, fecha: c.horaFin || c.fecha, llegada: c.llegada || null, inicio: c.horaInicio || null, fin: c.horaFin || null, min: Math.round(c.durMinutos || 0), caja: c.caja || 1, tipo: 'caja' });
-    });
-    const pv = priv.exists ? priv.data() : {};
-    (Array.isArray(pv.horasManuales) ? pv.horasManuales : []).forEach(h => {
-      const f = new Date(h.fecha).getTime();
-      if (!(f >= desde)) return;
-      turnos.push({ suc, fecha: h.fecha, min: Math.round(Number(h.minutos) || 0), nota: h.nota || '', tipo: h.origen === 'celu' ? 'celu' : 'mano' });
     });
     cons.forEach(d => {
       const c = d.data();
@@ -1329,9 +1331,9 @@ exports.asistencia = onCall({ region: REGION }, async (req) => {
     const min = Math.max(0, Math.round((ahora - base) / 60000));
     await db.collection(p + 'asistencias').doc(ab.id).update({ abierta: false, salida: new Date(ahora).toISOString(), minutosExtra: ab.cajaCerrada ? min : null, minutos: ab.cajaCerrada ? null : min });
     if (min > 0) {
-      await db.collection(p + 'empleadosPriv').doc(nombre).set({
+      await db.collection('empleadosPriv').doc(nombre).set({
         horasManuales: FieldValue.arrayUnion({
-          id: 'asis_' + ab.id, fecha: new Date(base).toISOString(), minutos: min, origen: 'celu', cargado: new Date(ahora).toISOString(),
+          id: 'asis_' + ab.id, fecha: new Date(base).toISOString(), minutos: min, origen: 'celu', suc: ab.suc === 2 ? 2 : 1, cargado: new Date(ahora).toISOString(),
           nota: ab.cajaCerrada ? '📱 Después de cerrar la caja: ' + _asisHora(base) + ' → ' + _asisHora(ahora) : '📱 Llegó ' + _asisHora(ab.ts) + ' · se fue ' + _asisHora(ahora)
         })
       }, { merge: true });

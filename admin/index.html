@@ -12085,7 +12085,7 @@ function marcarSalidaAsistencia(id){
     window.__lrDB.collection('asistencias').doc(id).update({ abierta: false, salida: sal.toISOString(), minutos: x.cajaCerrada ? null : min, minutosExtra: x.cajaCerrada ? min : null, salidaPor: currentEmp ? currentEmp.nombre : 'Admin' }).then(function(){
       var lista = horasManualesDe(x.empleado).slice();
       if(!lista.some(function(h){ return h.id === 'asis_'+id; })){
-        if(min > 0) lista.push({ id: 'asis_'+id, fecha: lleg.toISOString(), minutos: min, origen: 'celu', cargado: new Date().toISOString(), nota: (x.cajaCerrada ? '📱 Después de cerrar la caja: '+hh(lleg) : '📱 Llegó '+hh(lleg))+' · salida marcada por el local '+hh(sal) });
+        if(min > 0) lista.push({ id: 'asis_'+id, fecha: lleg.toISOString(), minutos: min, origen: 'celu', suc: Number(x.suc) === 2 ? 2 : 1, cargado: new Date().toISOString(), nota: (x.cajaCerrada ? '📱 Después de cerrar la caja: '+hh(lleg) : '📱 Llegó '+hh(lleg))+' · salida marcada por el local '+hh(sal) });
         guardarHorasManuales(x.empleado, lista);
       }
       showToast('✓ Salida de '+x.empleado+' marcada');
@@ -19780,13 +19780,20 @@ function aplicarSueldoATurnos(nombre, mes){
 // se cargan a mano en Horas y cuentan como un turno más (se pagan, se
 // liquidan y van al balance). Se guardan en lo privado del dueño.
 function horasManualesDe(nombre){ var p = (window.__lrEmpPriv || {})[nombre] || {}; return Array.isArray(p.horasManuales) ? p.horasManuales : []; }
-function _turnosManuales(){
+// Las horas a mano se guardan en un solo lugar para los dos locales, cada una
+// con el local donde se trabajó (suc). Las viejas, sin local, son de Limay 1.
+// Por defecto se devuelven solo las de ESTE local; con todos=true, las de los
+// dos (liquidación "Los dos locales" y el balance).
+function sucManual(h){ return Number(h && h.suc) === 2 ? 2 : 1; }
+function _turnosManuales(todos){
   if(!esEquipoDueno()) return [];
-  var out = [];
+  var out = [], aca = liqLocalAca();
   Object.keys(window.__lrEmpPriv || {}).forEach(function(n){
     horasManualesDe(n).forEach(function(h){
+      var s = sucManual(h);
+      if(!todos && s !== aca) return;
       out.push({ fecha: h.fecha, empleado: n, durMinutos: Number(h.minutos) || 0, pagado: !!h.pagado, pagoParcial: Number(h.pagoParcial) || 0,
-        pagadoPorSueldo: !!h.pagadoPorSueldo, manual: true, idManual: h.id, nota: h.nota || '', turno: 'A mano', cantVentas: 0, total: 0, caja: 1 });
+        pagadoPorSueldo: !!h.pagadoPorSueldo, manual: true, idManual: h.id, nota: h.nota || '', turno: 'A mano', cantVentas: 0, total: 0, caja: 1, _sucMan: s });
     });
   });
   return out;
@@ -19817,7 +19824,8 @@ function abrirCargaHorasManuales(){
   var inp = 'width:100%;box-sizing:border-box;background:var(--dark);border:1px solid var(--border);border-radius:5px;padding:8px;color:var(--white);font-size:.9rem;margin:3px 0 10px';
   var emps = (getEmpleados() || []).map(function(e){ return e.nombre; }).sort();
   ov.innerHTML = '<div style="background:#161616;border:1px solid var(--gold);border-radius:10px;max-width:380px;width:100%;padding:16px;color:var(--light)">'+
-    '<div style="font-family:Oswald,sans-serif;color:var(--gold);letter-spacing:1px;margin-bottom:10px">✍️ CARGAR HORAS A MANO</div>'+
+    '<div style="font-family:Oswald,sans-serif;color:var(--gold);letter-spacing:1px;margin-bottom:4px">✍️ CARGAR HORAS A MANO</div>'+
+    '<div style="font-size:.74rem;color:var(--light);margin-bottom:10px">Se cargan en <b style="color:'+(liqLocalAca() === 2 ? '#38bdf8' : '#F4B400')+'">Limay Rock '+liqLocalAca()+'</b> (el local que estás viendo).</div>'+
     '<label style="font-size:.72rem;color:var(--gray)">Empleado</label><select id="hmEmp" style="'+inp+'">'+_opciones(emps, '', '— Elegí —')+'</select>'+
     '<label style="font-size:.72rem;color:var(--gray)">Día</label><input type="date" id="hmFecha" value="'+fechaLocalStr(new Date())+'" style="'+inp+'">'+
     '<div style="display:flex;gap:8px"><div style="flex:1"><label style="font-size:.72rem;color:var(--gray)">Horas</label><input type="number" min="0" id="hmHoras" placeholder="0" style="'+inp+'"></div>'+
@@ -19836,7 +19844,7 @@ function abrirCargaHorasManuales(){
     var p = d.split('-'), fecha = new Date(+p[0], +p[1] - 1, +p[2], 12, 0, 0).toISOString();
     var lista = horasManualesDe(n).slice();
     if(lista.some(function(h){ return h.fecha === fecha; })) fecha = new Date(new Date(fecha).getTime() + lista.length * 60000).toISOString();
-    lista.push({ id: Date.now(), fecha: fecha, minutos: min, nota: ov.querySelector('#hmNota').value.trim(), cargado: new Date().toISOString() });
+    lista.push({ id: Date.now(), fecha: fecha, minutos: min, nota: ov.querySelector('#hmNota').value.trim(), cargado: new Date().toISOString(), suc: liqLocalAca() });
     guardarHorasManuales(n, lista);
     ov.remove();
     showToast('✍️ '+n+': '+Math.floor(min / 60)+' h'+(min % 60 ? ' '+(min % 60)+' m' : '')+' cargadas el '+_diaMes(d));
@@ -20292,7 +20300,7 @@ function liqModoDos(){ try{ return localStorage.getItem(SK_LIQ_MODO) !== 'local'
 function setLiqModo(m){ window.__lrLiqModo = m; try{ localStorage.setItem(SK_LIQ_MODO, m); }catch(e){} renderLiquidacion(); }
 function liqLocalAca(){ return window.__lrSucursal === 2 ? 2 : 1; }
 function liqLocalOtro(){ return liqLocalAca() === 2 ? 1 : 2; }
-function localDe(x){ return (x && x._local) ? x._local : liqLocalAca(); }
+function localDe(x){ return (x && x._local) ? x._local : (x && x._sucMan) ? x._sucMan : liqLocalAca(); }
 var _liqOtro = { clave: '', cierres: [], consumos: [], cargando: false, listo: false, error: '' };
 function cargarLiqOtro(rango, forzar){
   var clave = rango.desde.toISOString()+'|'+rango.hasta.toISOString();
@@ -20314,7 +20322,7 @@ function cargarLiqOtro(rango, forzar){
     renderLiquidacion();
   });
 }
-function _liqCierres(){ return (liqModoDos() ? getCierres().concat(_liqOtro.cierres) : getCierres()).concat(_turnosManuales()); }
+function _liqCierres(){ return (liqModoDos() ? getCierres().concat(_liqOtro.cierres) : getCierres()).concat(_turnosManuales(liqModoDos())); }
 function _liqConsumos(){ return liqModoDos() ? getConsumos().concat(_liqOtro.consumos) : getConsumos(); }
 function pintarLiqModo(){
   var cont = document.getElementById('liqModoBtns'); if(!cont) return;
@@ -21040,9 +21048,9 @@ function saldarDeudaAnterior(nombre){
   });
 }
 // Turnos de este local (y horas a mano) de antes de una fecha que siguen sin pagar.
-function turnosSinPagarAntes(desde){
+function turnosSinPagarAntes(desde, todosManuales){
   var t = desde.getTime();
-  return getCierres().concat(_turnosManuales()).filter(function(c){ return c && c.empleado && !c.pagado && new Date(c.fecha).getTime() < t; });
+  return getCierres().concat(_turnosManuales(todosManuales)).filter(function(c){ return c && c.empleado && !c.pagado && new Date(c.fecha).getTime() < t; });
 }
 // Marca como pagados los turnos viejos que nunca se marcaron (solo para ordenar
 // los registros): no crea ningún egreso ni cuenta como pago de sueldo. Se elige
@@ -21055,7 +21063,7 @@ function marcarTurnosViejosPagados(){
     var a = []; s.forEach(function(d){ var x = d.data(); if(x && x.empleado && !x.pagado){ x._local = otro; x._docId = d.id; a.push(x); } }); return a;
   }).catch(function(){ return []; }) : Promise.resolve([]);
   delOtro.then(function(otros){
-    var todos = turnosSinPagarAntes(desde).concat(otros);
+    var todos = turnosSinPagarAntes(desde, liqModoDos()).concat(otros);
     if(!todos.length){ showToast('No hay turnos sin pagar antes del '+desdeTxt); return; }
     var porEmp = {};
     todos.forEach(function(c){ var x = porEmp[c.empleado] = porEmp[c.empleado] || { n: 0, min: 0, desde: c.fecha, hasta: c.fecha }; x.n++; x.min += Number(c.durMinutos) || 0;
@@ -21087,7 +21095,7 @@ function marcarTurnosViejosPagados(){
       cierres.forEach(function(c){ if(c && elegidos[c.empleado] && !c.pagado && new Date(c.fecha).getTime() < t){ c.pagado = true; c.fechaPagado = ahoraISO; c.pagadoAparte = true; cambio = true; n++; } });
       if(cambio) saveCierres(cierres);
       nombresE.forEach(function(nom){
-        var man = _turnosManuales().filter(function(c){ return c.empleado === nom && !c.pagado && new Date(c.fecha).getTime() < t; });
+        var man = _turnosManuales(liqModoDos()).filter(function(c){ return c.empleado === nom && !c.pagado && new Date(c.fecha).getTime() < t; });
         if(man.length){ n += man.length; _guardarManualesCambiados(nom, man.map(function(c){ return Object.assign({}, c, { pagado: true }); })); }
       });
       var ups = otros.filter(function(c){ return elegidos[c.empleado]; }).map(function(c){ n++; return ldCol(otro, 'cierres').doc(c._docId).update({ pagado: true, fechaPagado: ahoraISO, pagadoAparte: true }); });
@@ -25963,12 +25971,12 @@ function _balCostos(mes, pool, cierres, rango){
   var emps = {};
   (getEmpleados() || []).forEach(function(x){ var p = window.__lrEmpPriv[x.nombre] || {}; emps[x.nombre] = { forma: p.formaPago || x.formaPago || '', vh: valorHoraDe(x.nombre, mes) }; });
   var sinValor = {};
-  var manMes = _turnosManuales().filter(function(c){
+  var manMes = _turnosManuales(true).filter(function(c){
     if(!rango) return _mesTurno(c) === mes;
     var d = fechaLocalStr(new Date(c.fecha)); return d >= dR0 && d <= dR1;
   });
   [1, 2].forEach(function(L){
-    (cierres[L] || []).concat(L === 1 ? manMes : []).forEach(function(c){
+    (cierres[L] || []).concat(manMes.filter(function(c){ return c._sucMan === L; })).forEach(function(c){
       _balSumar(cols[L].minEmp, c.empleado, c.durMinutos || 0);
       var x = emps[c.empleado];
       if(!x || x.forma !== 'mensual' || c.pagado) return;
