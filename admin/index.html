@@ -40804,7 +40804,9 @@ function enviarTraspaso(){
   var items = _trLista.map(function(it){
     var p = PRODUCTS.find(function(x){ return x.name === it.n; });
     var prod = null; try{ prod = p ? JSON.parse(JSON.stringify(p)) : null; }catch(e){}
-    return { n: it.n, cant: parseInt(it.cant), prod: prod };
+    // Cuánto baja de verdad acá (el stock no queda negativo): si se anula, vuelve eso mismo.
+    var hayAca = inv[it.n] ? Math.max(0, Number(inv[it.n].stock)||0) : 0;
+    return { n: it.n, cant: parseInt(it.cant), restado: Math.min(parseInt(it.cant), hayAca), prod: prod };
   });
   var id = 'tr' + Date.now() + Math.random().toString(36).slice(2,6);
   var doc = {
@@ -40916,7 +40918,7 @@ function anularTraspaso(id){
   if(!t) return;
   if(!confirm('¿Anular este traspaso a '+trNombreLocal(t.hacia)+'?\n\nLa mercadería vuelve al stock de acá.')) return;
   trCambiarEstado(id, 'anulado', { anuladoPor: trResp(), anuladoEn: new Date().toISOString() }).then(function(){
-    var mov = t.items.map(function(it){ return { n: it.n, cant: it.cant }; });
+    var mov = t.items.map(function(it){ return { n: it.n, cant: (typeof it.restado === 'number') ? it.restado : it.cant }; }).filter(function(m){ return m.cant > 0; });
     trSumarStock(mov, 1);
     trAnotarMovimiento(mov, 1, 'Anulado', 'Traspaso anulado (vuelve al stock) · '+mov.length+' producto'+(mov.length===1?'':'s'));
     autoSaveNow();
