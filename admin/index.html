@@ -16302,7 +16302,7 @@ function validarTransferCuentas() {
   var btn = document.getElementById('tcConfirmarBtn');
   btn.disabled = !(_tcDesde && _tcHacia && _tcDesde!==_tcHacia && monto>0);
 }
-var NOMBRES_CUENTA_TC = {Efectivo:'Efectivo en caja', LemonCash:'Lemon Cash', MercadoPago:'Mercado Pago'};
+var NOMBRES_CUENTA_TC = {Efectivo:'Efectivo en caja', LemonCash:'Lemon Cash', MercadoPago:'Mercado Pago', Empleado:'Pago de deuda de un empleado'};
 function registrarTransferCuentas() {
   var monto = getMontoInputValue('tcMonto');
   var nota  = document.getElementById('tcNota').value.trim();
@@ -19740,6 +19740,7 @@ function pagosSueldoLista(nombre, mes){
   return getEgresos().map(function(e){
     var d = detDeEgreso(e);
     if(!d || (d.rubro !== 'sueldos' && d.rubro !== 'personal_extra') || (d.empleado || '') !== nombre) return null;
+    if(d.pagoDeuda) return null;   // lo que el empleado devolvió no es un pago de sueldo
     if((d.mes || String(e.fecha).slice(0,7)) !== mes) return null;
     // Cuenta lo que cobró; lo descontado (consumos y faltantes) se suma aparte (descontadoSueldoMes).
     return { id: e.id, fecha: String(e.fecha || ''), ts: e.ts || '', monto: Number(e.monto) || 0, neto: Number(e.monto) || 0, liq: !!d.liq, turno: d.turno || '',
@@ -20402,6 +20403,7 @@ function renderLiquidacion() {
         '<span class="liq-neto-lbl">A pagar</span>'+
         '<span class="liq-neto-val">'+(conValor?fmt(neto):'—')+'</span>'+
       '</div>'+
+      ((deuda>0 || neto<0) && esEquipoDueno() ? '<button class="btn-liq-saldar" style="border-color:var(--gold);color:var(--gold)" onclick="registrarPagoDeudaEmpleado(\''+nomEsc+'\')">💵 '+escBaja(emp.nombre)+' me pagó lo que debe</button>' : '')+
       (deuda>0 ? '<button class="btn-liq-saldar" onclick="saldarDeudaAnterior(\''+nomEsc+'\')">✓ Marcar como saldada la deuda anterior al '+_diaMes(fechaLocalStr(rangoLiq.desde))+' ('+fmt(deuda)+')</button>' : '')+
       ((conValor && (d.minPagos>0 || consumo>0 || faltante>0 || deuda>0 || (esFijo && sueldo>0))) ?
         '<button class="btn-liq-saldar" style="background:var(--green);color:var(--black);border-color:var(--green);font-weight:700" onclick="registrarPagoLiquidacion(\''+nomEsc+'\')">💵 Registrar pago de la liquidación ('+fmt(neto)+')</button>' : '')+
@@ -21178,6 +21180,158 @@ function saldarDeudaAnterior(nombre){
     showToast('✅ Deuda anterior al '+desdeTxt+' saldada'+(nombre ? ' ('+nombre+')' : ' ('+nombres.length+' empleado'+(nombres.length === 1 ? '' : 's')+')'));
     renderLiquidacion();
   });
+}
+// ── EL EMPLEADO DEVUELVE LO QUE DEBE ────────────────────────────────────────
+// Consumos y faltantes de ESTE local que siguen sin descontar (por ejemplo,
+// porque superaron lo que cobraba): el empleado trae o transfiere la plata.
+// Se cancela primero lo más viejo. Un consumo puede quedar pagado en parte; un
+// faltante se cancela entero. La plata entra donde se elige: al cajón de una
+// caja, a Mercado Pago del local, o a la cuenta del dueño (no entra a las
+// cuentas del local). En el balance cuenta como recupero de sueldos, igual que
+// lo descontado en una liquidación. No es pago de sueldo de ningún mes.
+function deudaEmpleadoAca(nombre){
+  var items = [];
+  getConsumos().forEach(function(c){
+    if(c && c.tipo === 'empleado' && c.empleado === nombre && pendienteConsumo(c) > 0) items.push({ tipo: 'c', fecha: String(c.fecha), id: c.id, monto: pendienteConsumo(c) });
+  });
+  getCierres().forEach(function(c){
+    if(!c || c.empleado !== nombre) return;
+    if(faltanteCajaCierre(c) > 0) items.push({ tipo: 'fc', fecha: String(c.fecha), monto: faltanteCajaCierre(c) });
+    if(faltanteMPCierre(c) > 0) items.push({ tipo: 'fm', fecha: String(c.fecha), monto: faltanteMPCierre(c) });
+  });
+  items.sort(function(a, b){ return new Date(a.fecha) - new Date(b.fecha); });
+  return items;
+}
+// Qué cancela un monto: lo más viejo primero. Devuelve { partes, aplicado, resto, trabado }.
+function _planPagoDeuda(items, monto){
+  var resto = Math.round(monto * 100) / 100, partes = [], trabado = null;
+  items.forEach(function(it){
+    if(resto <= 0.004) return;
+    if(it.tipo === 'c'){ var m = Math.min(resto, it.monto); partes.push({ it: it, monto: m }); resto = Math.round((resto - m) * 100) / 100; }
+    else if(resto + 0.004 >= it.monto){ partes.push({ it: it, monto: it.monto }); resto = Math.round((resto - it.monto) * 100) / 100; }
+    else if(!trabado) trabado = it;
+  });
+  return { partes: partes, aplicado: Math.round((monto - resto) * 100) / 100, resto: resto, trabado: trabado };
+}
+function registrarPagoDeudaEmpleado(nombre){
+  if(!esEquipoDueno()){ showToast('🔒 Solo desde el equipo del dueño', true); return; }
+  var items = deudaEmpleadoAca(nombre);
+  var total = Math.round(items.reduce(function(s, it){ return s + it.monto; }, 0) * 100) / 100;
+  var L = liqLocalAca();
+  if(!(total > 0)){ showToast(nombre+' no debe nada en Limay Rock '+L, true); return; }
+  var cons = items.filter(function(it){ return it.tipo === 'c'; }).reduce(function(s, it){ return s + it.monto; }, 0);
+  var falt = Math.round((total - cons) * 100) / 100;
+  var ov = document.getElementById('lrPagoDeudaOv'); if(ov) ov.remove();
+  ov = document.createElement('div'); ov.id = 'lrPagoDeudaOv';
+  ov.style.cssText = 'position:fixed;inset:0;z-index:1300;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;padding:16px;overflow-y:auto';
+  var b = 'display:block;width:100%;margin-top:8px;border-radius:7px;padding:11px;font-family:Oswald,sans-serif;font-size:.82rem;letter-spacing:1px;cursor:pointer;text-align:left;background:none;border:1px solid var(--gold);color:var(--gold)';
+  var inp = 'background:var(--dark);border:1px solid var(--border);color:var(--white);border-radius:5px;padding:8px 10px;font-size:.9rem;width:100%;box-sizing:border-box';
+  ov.innerHTML = '<div style="background:#161616;border:1px solid var(--gold);border-radius:10px;max-width:420px;width:100%;padding:16px;color:var(--light);margin:auto">'+
+    '<div style="font-family:Oswald,sans-serif;color:var(--gold);letter-spacing:1px">💵 '+escBaja(nombre).toUpperCase()+' PAGA LO QUE DEBE</div>'+
+    '<div style="font-size:.78rem;color:var(--gray);margin:6px 0 10px">Debe en <b style="color:var(--white)">Limay Rock '+L+'</b>: <b style="color:var(--red)">'+fmt(total)+'</b>'+
+      (cons && falt ? ' ('+fmt(cons)+' de consumos y '+fmt(falt)+' de faltantes)' : falt ? ' (faltantes de caja)' : ' (consumos)')+
+      '<br>Incluye lo del mes en curso que todavía no se descontó. Se cancela primero lo más viejo.</div>'+
+    '<label style="font-size:.72rem;color:var(--gray)">¿Cuánto te pagó?</label>'+
+    '<input type="text" inputmode="decimal" id="pdeMonto" style="'+inp+';font-family:Oswald,sans-serif;font-size:1.1rem">'+
+    '<div id="pdeInfo" style="font-size:.74rem;margin:6px 0 2px;line-height:1.45"></div>'+
+    '<label style="font-size:.72rem;color:var(--gray);display:block;margin-top:8px">Nota (opcional)</label>'+
+    '<input type="text" id="pdeNota" placeholder="Ej.: transferencia del 3/12" style="'+inp+'">'+
+    '<div style="font-size:.72rem;color:var(--gray);margin-top:10px">¿Cómo te lo pagó?</div>'+
+    '<button data-m="c1" style="'+b+'">💵 Efectivo que pongo en el cajón de la Caja 1</button>'+
+    (hayVariasCajas() ? '<button data-m="c2" style="'+b+'">💵 Efectivo que pongo en el cajón de la Caja 2</button>' : '')+
+    '<button data-m="mp" style="'+b+'">📲 Transferencia a Mercado Pago del local</button>'+
+    '<button data-m="du" style="'+b+'">👤 Transferencia o efectivo a mí (no entra a las cuentas del local)</button>'+
+    '<button data-m="x" style="'+b+';border:none;color:var(--gray);text-decoration:underline">Cancelar</button></div>';
+  document.body.appendChild(ov);
+  var montoEl = ov.querySelector('#pdeMonto'), info = ov.querySelector('#pdeInfo');
+  montoEl.value = String(total); formatMontoDecInput(montoEl);
+  var leer = function(){ return Math.round(getMontoInputValue('pdeMonto') * 100) / 100; };
+  var pintar = function(){
+    var m = leer();
+    if(!(m > 0)){ info.innerHTML = ''; return; }
+    if(m > total + 0.004){ info.innerHTML = '<span style="color:#e74c3c;font-weight:700">Es más de lo que debe ('+fmt(total)+').</span>'; return; }
+    var p = _planPagoDeuda(items, m);
+    if(p.resto > 0.004){ info.innerHTML = '<span style="color:#e74c3c;font-weight:700">Con ese monto no se puede cancelar el faltante del '+_diaMes(p.trabado.fecha)+' ('+fmt(p.trabado.monto)+'): los faltantes se cancelan enteros. Poné '+fmt(p.aplicado)+' o '+fmt(Math.round((p.aplicado + p.trabado.monto) * 100) / 100)+'.</span>'; return; }
+    info.innerHTML = m >= total - 0.004 ? '<span style="color:var(--green)">Queda sin deuda en Limay Rock '+L+'.</span>' : '<span style="color:var(--gold)">Sigue debiendo '+fmt(Math.round((total - m) * 100) / 100)+'.</span>';
+  };
+  montoEl.addEventListener('input', function(){ formatMontoDecInput(montoEl); pintar(); });
+  pintar();
+  ov.querySelectorAll('button').forEach(function(btn){
+    btn.onclick = function(){
+      var md = btn.getAttribute('data-m');
+      if(md === 'x'){ ov.remove(); return; }
+      var m = leer();
+      if(!(m > 0)){ showToast('Poné cuánto te pagó', true); return; }
+      if(m > total + 0.004){ showToast('Es más de lo que debe ('+fmt(total)+')', true); return; }
+      var plan = _planPagoDeuda(items, m);
+      if(plan.resto > 0.004){ pintar(); return; }
+      var medioTxt = md === 'mp' ? 'transferencia a Mercado Pago del local' : md === 'du' ? 'a vos (no entra a las cuentas del local)' : 'efectivo en el cajón de la Caja '+(md === 'c2' ? 2 : 1);
+      askConfirm('Registrar que '+nombre+' pagó '+fmt(m)+' por '+medioTxt+'.\n\n'+
+        plan.partes.map(function(p){ return '• '+(p.it.tipo === 'c' ? 'Consumo' : 'Faltante')+' del '+_diaMes(p.it.fecha)+': '+fmt(p.monto)+(p.it.tipo === 'c' && p.monto < p.it.monto - 0.004 ? ' (de '+fmt(p.it.monto)+')' : ''); }).join('\n')+
+        '\n\n¿Confirmás?').then(function(ok){
+        if(!ok) return;
+        _aplicarPagoDeuda(nombre, m, md, plan, ov.querySelector('#pdeNota').value.trim());
+        ov.remove();
+      });
+    };
+  });
+}
+function _aplicarPagoDeuda(nombre, monto, md, plan, nota){
+  var ahoraISO = new Date().toISOString(), id = Date.now(), L = liqLocalAca();
+  var medio = md === 'mp' ? 'MercadoPago' : md === 'du' ? 'Dueño' : 'Efectivo', caja = md === 'c2' ? 2 : 1;
+  var notaTxt = 'Pago de deuda de '+nombre+(nota ? ' — '+nota : '');
+  // 1) Lo que cancela (consumos y faltantes). No cuenta como pago de sueldo de ningún mes.
+  var porId = {}, porFecha = {}, mCons = 0, mFalt = 0;
+  plan.partes.forEach(function(p){
+    if(p.it.tipo === 'c'){ porId[p.it.id] = (porId[p.it.id] || 0) + p.monto; mCons += p.monto; }
+    else { (porFecha[p.it.fecha] = porFecha[p.it.fecha] || {})[p.it.tipo] = true; mFalt += p.monto; }
+  });
+  if(Object.keys(porId).length){
+    var consumos = getConsumos();
+    consumos.forEach(function(c){
+      var m = porId[c.id]; if(!m || c.empleado !== nombre) return;
+      (c.descuentos = c.descuentos || []).push({ fecha: ahoraISO, monto: m, mes: 'pago-empleado', medio: medio, pagoId: id });
+      c.montoDescontado = Math.round(((Number(c.montoDescontado) || 0) + m) * 100) / 100;
+      if(pendienteConsumo(c) <= 0.004){ c.saldado = true; c.fechaSaldado = ahoraISO; }
+    });
+    saveConsumos(consumos);
+  }
+  if(Object.keys(porFecha).length){
+    var cierres = getCierres();
+    cierres.forEach(function(c){
+      var f = porFecha[String(c.fecha)]; if(!f || c.empleado !== nombre) return;
+      if(f.fc && c.arqueo){ c.arqueo.faltanteSaldado = true; c.arqueo.fechaFaltanteSaldado = ahoraISO; c.arqueo.mesDescuento = 'pago-empleado'; c.arqueo.pagoId = id; }
+      if(f.fm && c.mp){ c.mp.faltanteSaldado = true; c.mp.fechaFaltanteSaldado = ahoraISO; c.mp.mesDescuento = 'pago-empleado'; c.mp.pagoId = id; }
+    });
+    saveCierres(cierres);
+  }
+  // 2) La plata, donde entró.
+  if(medio === 'Efectivo'){
+    var retiros = getRetirosCaja();
+    retiros.push({ id: id, monto: monto, tipo: 'ingreso', nota: notaTxt, caja: caja, empleado: currentEmp ? currentEmp.nombre : 'Admin', fecha: ahoraISO, pagoDeuda: nombre });
+    window.__lrRetirosCajaCache = retiros;
+    registrarOperacion('ingreso-caja', [{ name: notaTxt, qty: 1, precio: monto, subtotal: monto }], monto, currentEmp ? currentEmp.nombre : 'Admin', 'Ingreso de efectivo', 0, id, caja);
+    guardarOperacionProtegida('RetirosCaja', getRetirosCaja, 'Pago de '+nombre+' '+fmt(monto));
+  } else if(medio === 'MercadoPago'){
+    var transfers = getTransferCuentas();
+    transfers.push({ id: id, fecha: ahoraISO, desde: 'Empleado', hacia: 'MercadoPago', monto: monto, nota: notaTxt, empleado: currentEmp ? currentEmp.nombre : 'Admin', pagoDeuda: nombre });
+    window.__lrTransferCuentasCache = transfers;
+    registrarOperacion('transfer-cuentas', [{ name: notaTxt+' → Mercado Pago', qty: 1, precio: monto, subtotal: monto }], monto, currentEmp ? currentEmp.nombre : 'Admin', 'Pago de deuda de empleado');
+    guardarOperacionProtegida('TransferCuentas', getTransferCuentas, 'Pago de '+nombre+' '+fmt(monto));
+  }
+  // 3) Para el balance: recupero de sueldos (un registro de $0 que no mueve plata).
+  var eg = { id: id, prov: nombre, proveedor: nombre, categoria: 'sueldo', monto: 0, fecha: fechaLocalStr(new Date()), ts: ahoraISO,
+    medio: 'Registro', nota: notaTxt+': devolvió '+fmt(monto)+(medio === 'Dueño' ? ' (a la cuenta del dueño)' : medio === 'MercadoPago' ? ' (Mercado Pago)' : ' (efectivo Caja '+caja+')') };
+  var det = { id: id, rubro: 'sueldos', concepto: nombre, empleado: nombre, mes: fechaLocalStr(new Date()).slice(0,7), suc: L, pagoDeuda: true, medioDeuda: medio, montoDeuda: monto,
+    liq: { bruto: 0, consumos: Math.round(mCons * 100) / 100, faltantes: Math.round(mFalt * 100) / 100, neto: 0, minutos: 0, turnos: 0, valorHora: 0 },
+    creado: ahoraISO, por: currentEmp ? currentEmp.nombre : 'Admin' };
+  var e2 = prepararEgresoDueno(eg, det); guardarDetEgreso(det);
+  var lista = getEgresos(); lista.push(e2); window.__lrEgresosCache = lista;
+  guardarOperacionProtegida('Egresos', getEgresos, 'Pago de deuda de '+nombre, true);
+  autoSaveNow();
+  showToast('✅ '+nombre+': pago de '+fmt(monto)+' registrado');
+  if(typeof renderLiquidez === 'function') try{ renderLiquidez(); }catch(e){}
+  renderLiquidacion();
 }
 // Turnos de este local (y horas a mano) de antes de una fecha que siguen sin pagar.
 function turnosSinPagarAntes(desde, todosManuales){
