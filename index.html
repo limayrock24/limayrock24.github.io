@@ -19657,7 +19657,93 @@ function valorHoraDe(nombre, mes){
   return Number(h[hasta.length ? hasta[hasta.length - 1] : ks[0]]) || 0;
 }
 function _mesTurno(c){ return fechaLocalStr(new Date(c.fecha)).slice(0,7); }
-function _valorTurno(c, vh){ return Math.round(minutosPagados(c) / 60 * vh); }
+function _valorTurno(c, vh){ return Math.round(minutosValor(c) / 60 * vh); }
+// ── VALOR HORA DE NOCHE (de 00:00 a 07:59) ──────────────────────────────────
+// Algunos empleados cobran otro valor por las horas trabajadas entre las 00:00
+// y las 07:59. Se carga en Liquidación y vale desde el mes que se mira en
+// adelante (igual que el valor hora). Sin valor de noche se paga todo al valor
+// hora común, como siempre.
+// Cada turno se parte solo según su horario real (hora de Argentina): desde la
+// llegada (o la apertura de la caja) hasta el cierre. Las horas a mano se
+// parten si tienen hora de entrada y de salida; las del celu, con su llegada y
+// su salida. El x1,5 / x2 de feriado se aplica a las dos partes.
+// Para no cambiar ninguna cuenta, la plata se calcula en "minutos al valor
+// hora": cada minuto de noche vale (valor de noche ÷ valor hora) minutos.
+function historialVHNoche(nombre){ var p = (window.__lrEmpPriv || {})[nombre] || {}; return (p.valoresHoraNoche && typeof p.valoresHoraNoche === 'object') ? p.valoresHoraNoche : {}; }
+// Valor de noche de un mes: el último cargado hasta ese mes. Antes del primero, no hay (0).
+function valorHoraNocheDe(nombre, mes){
+  mes = mes || fechaLocalStr(new Date()).slice(0,7);
+  var h = historialVHNoche(nombre), ks = Object.keys(h).filter(function(k){ return k <= mes; }).sort();
+  return ks.length ? (Number(h[ks[ks.length - 1]]) || 0) : 0;
+}
+function tieneValorNoche(nombre, mes){ return !!nombre && valorHoraNocheDe(nombre, mes) > 0 && valorHoraDe(nombre, mes) > 0; }
+var _NOCHE_AR = 3 * 3600000, _NOCHE_DIA = 86400000, _NOCHE_FIN = 8 * 3600000;
+// Milisegundos entre ini y fin que caen de 00:00 a 08:00 (hora de Argentina, UTC−3).
+function _msNocheEntre(ini, fin){
+  if(!(fin > ini)) return 0;
+  var a = ini - _NOCHE_AR, b = fin - _NOCHE_AR, ms = 0;
+  for(var d = Math.floor(a / _NOCHE_DIA); d * _NOCHE_DIA < b; d++){
+    var o = Math.min(b, d * _NOCHE_DIA + _NOCHE_FIN) - Math.max(a, d * _NOCHE_DIA);
+    if(o > 0) ms += o;
+  }
+  return ms;
+}
+// Desde y hasta de un turno (ms), o null si no se sabe el horario.
+function _intervaloTurno(c){
+  if(!c) return null;
+  if(c._ini && c._fin) return c._fin > c._ini ? [c._ini, c._fin] : null;
+  if(c.manual) return null;
+  var fin = Date.parse(c.horaFin || ''), ini = Date.parse(c.llegada || c.horaInicio || '');
+  return (fin > ini) ? [ini, fin] : null;
+}
+// Horas a mano: con entrada y salida, o las del celu (llegada + minutos).
+function _intervaloManual(h){
+  if(h && h.desde && h.hasta){
+    var dia = fechaLocalStr(new Date(h.fecha));
+    var i = Date.parse(dia+'T'+h.desde+':00-03:00'), f = Date.parse(dia+'T'+h.hasta+':00-03:00');
+    if(isNaN(i) || isNaN(f)) return null;
+    if(f <= i) f += _NOCHE_DIA;   // pasó la medianoche
+    return [i, f];
+  }
+  if(h && h.origen === 'celu'){
+    var a = Date.parse(h.fecha), m = Number(h.minutos) || 0;
+    return (a && m > 0) ? [a, a + m * 60000] : null;
+  }
+  return null;
+}
+// Minutos trabajados de noche en un turno (sin el x1,5 / x2).
+function minutosNoche(c){
+  var dur = Math.round(Number(c && c.durMinutos) || 0); if(!(dur > 0)) return 0;
+  var iv = _intervaloTurno(c); if(!iv) return 0;
+  var n = _msNocheEntre(iv[0], iv[1]) / 60000, total = (iv[1] - iv[0]) / 60000;
+  // Si la duración no coincide con el horario (se corrigió), se reparte en la misma proporción.
+  return Math.max(0, Math.min(dur, Math.round(Math.abs(total - dur) < 1 ? n : dur * n / total)));
+}
+// Minutos de noche que se pagan (con el x1,5 / x2), solo si el empleado tiene valor de noche ese mes.
+function minutosNochePagados(c, mes){
+  if(!c || !tieneValorNoche(c.empleado, mes || _mesTurno(c))) return 0;
+  return Math.min(minutosPagados(c), Math.round(minutosNoche(c) * multTurno(c)));
+}
+// Minutos "al valor hora" para calcular la plata de un turno.
+function minutosValor(c, mes){
+  mes = mes || _mesTurno(c);
+  var base = minutosPagados(c), n = minutosNochePagados(c, mes);
+  if(!n) return base;
+  return (base - n) + n * valorHoraNocheDe(c.empleado, mes) / valorHoraDe(c.empleado, mes);
+}
+// Texto de horas (3h 20m).
+function _hmTxt(min){ min = Math.round(min); return Math.floor(min/60)+'h'+(min%60 ? ' '+(min%60)+'m' : ''); }
+function setValorHoraNocheEmpleado(nombre, valor, mes){
+  if(!esEquipoDueno()){ showToast('🔒 Solo desde el equipo del dueño', true); return; }
+  var v = Math.max(0, parseFloat(valor) || 0);
+  var hist = Object.assign({}, historialVHNoche(nombre));
+  hist[mes || fechaLocalStr(new Date()).slice(0,7)] = v;
+  window.__lrEmpPriv[nombre] = Object.assign({}, window.__lrEmpPriv[nombre], { valoresHoraNoche: hist });
+  colPriv('empleadosPriv').doc(nombre).set({ valoresHoraNoche: hist }, { merge: true })
+    .then(function(){ showToast(v > 0 ? '🌙 '+nombre+': valor de noche '+fmt(v)+' desde '+_balNombreMes(mes).toLowerCase() : nombre+': sin valor de noche desde '+_balNombreMes(mes).toLowerCase()); })
+    .catch(function(e){ showToast('⚠ No se pudo guardar el valor de noche: '+((e && e.message) || e), true); });
+  renderLiquidacion();
+}
 // Los pagos de sueldo (o personal extra) de un empleado para un mes, del más viejo al más nuevo.
 function pagosSueldoLista(nombre, mes){
   return getEgresos().map(function(e){
@@ -19802,7 +19888,8 @@ function _turnosManuales(todos){
       var s = sucManual(h);
       if(!todos && s !== aca) return;
       out.push({ fecha: h.fecha, empleado: n, durMinutos: Number(h.minutos) || 0, pagado: !!h.pagado, pagoParcial: Number(h.pagoParcial) || 0,
-        pagadoPorSueldo: !!h.pagadoPorSueldo, manual: true, idManual: h.id, nota: h.nota || '', turno: 'A mano', cantVentas: 0, total: 0, caja: 1, _sucMan: s });
+        pagadoPorSueldo: !!h.pagadoPorSueldo, manual: true, idManual: h.id, nota: h.nota || '', turno: 'A mano', cantVentas: 0, total: 0, caja: 1, _sucMan: s,
+        desde: h.desde || '', hasta: h.hasta || '', _ini: (_intervaloManual(h) || [])[0] || 0, _fin: (_intervaloManual(h) || [])[1] || 0 });
     });
   });
   return out;
@@ -19837,6 +19924,10 @@ function abrirCargaHorasManuales(){
     '<div style="font-size:.74rem;color:var(--light);margin-bottom:10px">Se cargan en <b style="color:'+(liqLocalAca() === 2 ? '#38bdf8' : '#F4B400')+'">Limay Rock '+liqLocalAca()+'</b> (el local que estás viendo).</div>'+
     '<label style="font-size:.72rem;color:var(--gray)">Empleado</label><select id="hmEmp" style="'+inp+'">'+_opciones(emps, '', '— Elegí —')+'</select>'+
     '<label style="font-size:.72rem;color:var(--gray)">Día</label><input type="date" id="hmFecha" value="'+fechaLocalStr(new Date())+'" style="'+inp+'">'+
+    '<div style="display:flex;gap:8px"><div style="flex:1"><label style="font-size:.72rem;color:var(--gray)">Entrada</label><input type="time" id="hmDesde" style="'+inp+'"></div>'+
+    '<div style="flex:1"><label style="font-size:.72rem;color:var(--gray)">Salida</label><input type="time" id="hmHasta" style="'+inp+'"></div></div>'+
+    '<div id="hmCalc" style="font-size:.72rem;color:var(--gold);margin:-4px 0 8px"></div>'+
+    '<div style="font-size:.68rem;color:var(--gray);margin-bottom:4px">Si no sabés el horario, poné solo las horas (se pagan al valor de día):</div>'+
     '<div style="display:flex;gap:8px"><div style="flex:1"><label style="font-size:.72rem;color:var(--gray)">Horas</label><input type="number" min="0" id="hmHoras" placeholder="0" style="'+inp+'"></div>'+
     '<div style="flex:1"><label style="font-size:.72rem;color:var(--gray)">Minutos</label><input type="number" min="0" max="59" id="hmMin" placeholder="0" style="'+inp+'"></div></div>'+
     '<label style="font-size:.72rem;color:var(--gray)">Nota (opcional)</label><input type="text" id="hmNota" placeholder="Ej.: reposición de bebidas" style="'+inp+'">'+
@@ -19844,16 +19935,35 @@ function abrirCargaHorasManuales(){
     '<button type="button" id="hmNo" style="width:100%;background:none;border:none;color:var(--gray);padding:8px;cursor:pointer;text-decoration:underline">Cancelar</button></div>';
   document.body.appendChild(ov);
   ov.querySelector('#hmNo').onclick = function(){ ov.remove(); };
+  // Con entrada y salida, las horas salen solas (si la salida es menor, pasó la medianoche).
+  var _hmMinHorario = function(){
+    var a = ov.querySelector('#hmDesde').value, b = ov.querySelector('#hmHasta').value;
+    if(!a || !b) return null;
+    var ma = +a.slice(0,2) * 60 + +a.slice(3,5), mb = +b.slice(0,2) * 60 + +b.slice(3,5);
+    return mb > ma ? mb - ma : mb + 1440 - ma;
+  };
+  var _hmPintar = function(){
+    var m = _hmMinHorario(), el = ov.querySelector('#hmCalc');
+    if(m === null){ el.textContent = ''; return; }
+    ov.querySelector('#hmHoras').value = Math.floor(m / 60); ov.querySelector('#hmMin').value = m % 60;
+    el.textContent = '= '+Math.floor(m / 60)+' h'+(m % 60 ? ' '+(m % 60)+' m' : '')+(ov.querySelector('#hmHasta').value <= ov.querySelector('#hmDesde').value ? ' (pasa la medianoche)' : '');
+  };
+  ov.querySelector('#hmDesde').onchange = _hmPintar; ov.querySelector('#hmHasta').onchange = _hmPintar;
   ov.querySelector('#hmOk').onclick = function(){
     var n = ov.querySelector('#hmEmp').value, d = ov.querySelector('#hmFecha').value;
-    var min = (Number(ov.querySelector('#hmHoras').value) || 0) * 60 + (Number(ov.querySelector('#hmMin').value) || 0);
+    var desde = ov.querySelector('#hmDesde').value, hasta = ov.querySelector('#hmHasta').value;
+    if((desde && !hasta) || (!desde && hasta)){ showToast('Poné la hora de entrada y la de salida (o ninguna de las dos)', true); return; }
+    var min = desde ? _hmMinHorario() : (Number(ov.querySelector('#hmHoras').value) || 0) * 60 + (Number(ov.querySelector('#hmMin').value) || 0);
     if(!n){ showToast('Elegí el empleado', true); return; }
     if(!d){ showToast('Elegí el día', true); return; }
+    if(desde && desde === hasta){ showToast('La entrada y la salida son la misma hora', true); return; }
     if(!(min > 0)){ showToast('Poné cuántas horas trabajó', true); return; }
     var p = d.split('-'), fecha = new Date(+p[0], +p[1] - 1, +p[2], 12, 0, 0).toISOString();
     var lista = horasManualesDe(n).slice();
     if(lista.some(function(h){ return h.fecha === fecha; })) fecha = new Date(new Date(fecha).getTime() + lista.length * 60000).toISOString();
-    lista.push({ id: Date.now(), fecha: fecha, minutos: min, nota: ov.querySelector('#hmNota').value.trim(), cargado: new Date().toISOString(), suc: liqLocalAca() });
+    var nuevaH = { id: Date.now(), fecha: fecha, minutos: min, nota: ov.querySelector('#hmNota').value.trim(), cargado: new Date().toISOString(), suc: liqLocalAca() };
+    if(desde){ nuevaH.desde = desde; nuevaH.hasta = hasta; }
+    lista.push(nuevaH);
     guardarHorasManuales(n, lista);
     ov.remove();
     showToast('✍️ '+n+': '+Math.floor(min / 60)+' h'+(min % 60 ? ' '+(min % 60)+' m' : '')+' cargadas el '+_diaMes(d));
@@ -19983,7 +20093,7 @@ function renderHoras() {
         var nE = nombre.replace(/'/g,"\\'");
         return '<div class="turno-row" style="'+(c.pagado?'opacity:.5':'')+'">'+
           '<span class="turno-fecha">'+fecha+'</span>'+
-          '<span class="turno-hora">✍️ A mano</span>'+
+          '<span class="turno-hora">✍️ A mano'+(c.desde && c.hasta ? '<br><span style="font-size:.7rem;color:var(--gray)">'+c.desde+' a '+c.hasta+'</span>' : '')+'</span>'+
           '<span class="turno-duracion">'+dur+'</span>'+
           '<span class="turno-ventas">'+escBaja(c.nota || 'Horas cargadas a mano')+
             (!c.pagado && c.pagoParcial > 0 ? (function(){ var v = _valorTurno(c, valorHoraDe(nombre, _mesTurno(c))); return '<br><span style="color:var(--gold)">💵 Pagado en parte: '+fmt(c.pagoParcial)+(v ? ' de '+fmt(v)+' · falta '+fmt(Math.max(0, v - c.pagoParcial)) : '')+'</span>'; })() : '')+'</span>'+
@@ -20110,22 +20220,23 @@ function renderLiquidacion() {
   var consumos = _liqConsumos();
   // Lo de cada local por separado (cada uno paga su parte)
   var porLoc = {};
-  var pl = function(n, L){ var e = porLoc[n] || (porLoc[n] = {}); return e[L] || (e[L] = {turnos:0, minPagos:0, consumo:0, faltante:0, parcial:0}); };
+  var pl = function(n, L){ var e = porLoc[n] || (porLoc[n] = {}); return e[L] || (e[L] = {turnos:0, minPagos:0, minValor:0, consumo:0, faltante:0, parcial:0}); };
+  var _mesLiqV = fechaLocalStr(rangoLiq.desde).slice(0,7);   // el mes que se mira: con su valor hora y su valor de noche
   var empData={};
   cierres.filter(function(c){
     var d = new Date(c.fecha);
     return d >= rangoLiq.desde && d <= rangoLiq.hasta;
   }).forEach(function(c){
-    if(!empData[c.empleado]) empData[c.empleado]={totalMin:0,minPagos:0,minAdelantado:0,turnosAdel:0,turnosEsp:[],turnos:0,ventas:0,totalVentas:0,parcial:0};
+    if(!empData[c.empleado]) empData[c.empleado]={totalMin:0,minPagos:0,minValor:0,minNoche:0,minAdelantado:0,turnosAdel:0,turnosEsp:[],turnos:0,ventas:0,totalVentas:0,parcial:0};
     if(!c.pagado) empData[c.empleado].parcial += Number(c.pagoParcial) || 0;
     empData[c.empleado].totalMin    += c.durMinutos||0;
     // Turnos ya tildados como pagados en Horas (adelantos a pedido del
     // empleado): cuentan como trabajados pero no se vuelven a pagar.
     if(c.pagado){ empData[c.empleado].minAdelantado += minutosPagados(c); empData[c.empleado].turnosAdel += 1; }
-    else empData[c.empleado].minPagos += minutosPagados(c);
+    else { empData[c.empleado].minPagos += minutosPagados(c); empData[c.empleado].minValor += minutosValor(c, _mesLiqV); empData[c.empleado].minNoche += minutosNochePagados(c, _mesLiqV); }
     if(multTurno(c) > 1) empData[c.empleado].turnosEsp.push(c);
     empData[c.empleado].turnos      += 1;
-    var _pl = pl(c.empleado, localDe(c)); _pl.turnos += 1; if(!c.pagado){ _pl.minPagos += minutosPagados(c); _pl.parcial += Number(c.pagoParcial) || 0; }
+    var _pl = pl(c.empleado, localDe(c)); _pl.turnos += 1; if(!c.pagado){ _pl.minPagos += minutosPagados(c); _pl.minValor += minutosValor(c, _mesLiqV); _pl.parcial += Number(c.pagoParcial) || 0; }
     empData[c.empleado].ventas      += c.cantVentas||0;
     empData[c.empleado].totalVentas += c.total||0;
   });
@@ -20183,12 +20294,14 @@ function renderLiquidacion() {
     grid.appendChild(barraT);
   }
   empsSinAdmin.forEach(function(emp){
-    var d    = empData[emp.nombre]||{totalMin:0,minPagos:0,minAdelantado:0,turnosAdel:0,turnosEsp:[],turnos:0,ventas:0,totalVentas:0,parcial:0};
+    var d    = empData[emp.nombre]||{totalMin:0,minPagos:0,minValor:0,minNoche:0,minAdelantado:0,turnosAdel:0,turnosEsp:[],turnos:0,ventas:0,totalVentas:0,parcial:0};
     var horas= d.totalMin/60;
     var valorHora = valorHoraDe(emp.nombre, fechaLocalStr(rangoLiq.desde).slice(0,7));   // el del mes que se mira
     // Se paga por las horas "pagas": los turnos marcados x1,5 / x2 valen más.
     // Lo ya pagado en parte de un turno se descuenta.
-    var sueldo = Math.max(0, Math.round((d.minPagos/60) * valorHora) - (d.parcial || 0));
+    // Las horas de 00 a 08 van a su valor de noche (si tiene).
+    var sueldo = Math.max(0, Math.round((d.minValor/60) * valorHora) - (d.parcial || 0));
+    var vhNoche = valorHoraNocheDe(emp.nombre, fechaLocalStr(rangoLiq.desde).slice(0,7)), conNoche = vhNoche > 0 && valorHora > 0;
     // Sueldo fijo: el del mes del período, menos lo que ya se le pagó para ese mes.
     var esFijo = esEquipoDueno() && tipoSueldoDe(emp.nombre) === 'fijo', mesLiq = fechaLocalStr(rangoLiq.desde).slice(0,7);
     var fijoMes = esFijo ? sueldoFijoDe(emp.nombre, mesLiq) : 0, yaPagoFijo = esFijo ? pagosSueldoLista(emp.nombre, mesLiq).reduce(function(s, p){ return s + p.monto; }, 0) : 0;
@@ -20265,6 +20378,20 @@ function renderLiquidacion() {
           if(!desdeK) return '';
           return '<div style="font-size:.64rem;color:var(--gray);text-align:right;margin:-4px 0 4px">Desde '+_balNombreMes(desdeK).toLowerCase()+(antes && antes !== valorHora ? ' · antes: '+fmt(antes) : '')+' · si lo cambiás, vale desde '+_balNombreMes(mesLiq).toLowerCase()+'</div>';
         })() : '')+
+        (!esFijo && esEquipoDueno() ? '<div class="liq-row" style="align-items:center">'+
+          '<span class="liq-lbl">🌙 Valor hora de noche <span style="font-size:.66rem;color:var(--gray)">(00 a 08)</span></span>'+
+          '<span style="display:flex;align-items:center;gap:4px">'+
+            '<span style="font-family:Oswald,sans-serif;color:var(--gold);font-size:.85rem">$</span>'+
+            '<input type="number" min="0" placeholder="igual" value="'+(vhNoche>0?vhNoche:'')+'" '+
+              'onchange="setValorHoraNocheEmpleado(\''+nomEsc+'\',this.value,\''+mesLiq+'\')" '+
+              'style="width:80px;background:var(--dark);border:1px solid var(--border);border-radius:4px;padding:4px 6px;color:var(--white);font-family:Oswald,sans-serif;font-size:.85rem;text-align:right;outline:none">'+
+          '</span>'+
+        '</div>'+
+        (!vhNoche ? '<div style="font-size:.64rem;color:var(--gray);text-align:right;margin:-4px 0 4px">Vacío = las horas de noche se pagan al valor hora común · si lo cargás, vale desde '+_balNombreMes(mesLiq).toLowerCase()+'</div>' : '') : '')+
+        (!esFijo && conNoche && d.minPagos > 0 ?
+          '<div class="liq-row"><span class="liq-lbl">☀️ Horas de día a pagar</span><span class="liq-val">'+_hmTxt(d.minPagos - d.minNoche)+' × '+fmt(valorHora)+' = '+fmt(Math.round((d.minPagos - d.minNoche)/60*valorHora))+'</span></div>'+
+          '<div class="liq-row"><span class="liq-lbl">🌙 Horas de noche a pagar</span><span class="liq-val">'+_hmTxt(d.minNoche)+' × '+fmt(vhNoche)+' = '+fmt(Math.round(d.minNoche/60*vhNoche))+'</span></div>'
+        : '')+
         '<div class="liq-row"><span class="liq-lbl">📊 Ventas realizadas</span><span class="liq-val">'+d.ventas+' ventas · '+fmt(d.totalVentas)+'</span></div>'+
         '<div class="liq-row"><span class="liq-lbl">💰 '+(esFijo?'Falta del sueldo':'Sueldo estimado')+'</span><span class="liq-val ing">'+(conValor?fmt(sueldo):'Configurá el valor hora')+'</span></div>'+
         (d.parcial > 0 && !pagosMes.length ? '<div class="liq-row"><span class="liq-lbl">💵 Ya pagado en parte (descontado)</span><span class="liq-val">'+fmt(d.parcial)+'</span></div>' : '')+
@@ -20273,7 +20400,7 @@ function renderLiquidacion() {
         (deuda>0?'<div class="liq-row"><span class="liq-lbl">📌 Deuda de meses anteriores</span><span class="liq-val egr">−'+fmt(deuda)+'</span></div>':'')+
         (liqModoDos() && !esFijo ? [1, 2].map(function(L){
           var x = (porLoc[emp.nombre] || {})[L]; if(!x) return '';
-          var paga = Math.round((x.minPagos/60) * valorHora) - (x.parcial || 0) - x.consumo - x.faltante;
+          var paga = Math.round((x.minValor/60) * valorHora) - (x.parcial || 0) - x.consumo - x.faltante;
           return '<div class="liq-row" style="background:rgba(255,255,255,.03)"><span class="liq-lbl">🏪 Paga Limay '+L+'</span>'+
             '<span class="liq-val" style="text-align:right">'+x.turnos+' turno'+(x.turnos===1?'':'s')+' · '+Math.floor(x.minPagos/60)+'h'+(x.minPagos%60?' '+Math.round(x.minPagos%60)+'m':'')+
             (x.consumo ? ' · consumos −'+fmt(x.consumo) : '')+(x.faltante ? ' · faltantes −'+fmt(x.faltante) : '')+
@@ -20693,8 +20820,11 @@ function registrarPagoLiquidacion(nombreEmp) {
   // Faltantes de efectivo y de Mercado Pago, igual que en la tarjeta.
   var falt = todosC.filter(function(c){ return c.empleado===nombreEmp && faltantePendienteCierre(c) > 0 && enRango(c.fecha); });
   var minPago = turnos.reduce(function(s,c){ return s+minutosPagados(c); },0);
+  var _mesR = fechaLocalStr(rango.desde).slice(0,7);
+  var minValorP = turnos.reduce(function(s,c){ return s+minutosValor(c, _mesR); },0);
+  var minNocheP = turnos.reduce(function(s,c){ return s+minutosNochePagados(c, _mesR); },0);
   var yaParcial = turnos.reduce(function(s,c){ return s+(Number(c.pagoParcial)||0); },0);
-  var sueldo = Math.max(0, Math.round((minPago/60)*valorHora) - yaParcial);
+  var sueldo = Math.max(0, Math.round((minValorP/60)*valorHora) - yaParcial);
   var esFijo = tipoSueldoDe(nombreEmp) === 'fijo', mesLiq = fechaLocalStr(rango.desde).slice(0,7);
   if(esFijo){ turnos = []; minPago = 0; sueldo = Math.max(0, sueldoFijoDe(nombreEmp, mesLiq) - pagosSueldoLista(nombreEmp, mesLiq).reduce(function(s, p){ return s + p.monto; }, 0)); }
   var totCons = cons.reduce(function(s,c){ return s+pendienteConsumo(c); },0);
@@ -20711,11 +20841,11 @@ function registrarPagoLiquidacion(nombreEmp) {
   // Sueldo bruto, consumos y faltantes por local y por mes (para los egresos).
   var gruposEg = esFijo ? [{ L: liqLocalAca(), mes: mesLiq, min: 0, turnos: [], parcial: 0, fijoBruto: sueldo,
       consumos: cons.reduce(function(s,c){ return s+pendienteConsumo(c); },0), faltantes: falt.reduce(function(s,c){ return s+faltantePendienteCierre(c); },0) }]
-    : gruposLiquidacion(turnos, cons, falt);
+    : gruposLiquidacion(turnos, cons, falt, mesLiq);
   // Cuánto paga cada local
   var porL = {};
   [1, 2].forEach(function(L){
-    var mt = turnos.filter(function(c){ return localDe(c)===L; }).reduce(function(s,c){ return s+minutosPagados(c); },0);
+    var mt = turnos.filter(function(c){ return localDe(c)===L; }).reduce(function(s,c){ return s+minutosValor(c, _mesR); },0);
     var kc = cons.filter(function(c){ return localDe(c)===L; }).reduce(function(s,c){ return s+pendienteConsumo(c); },0);
     var kf = falt.filter(function(c){ return localDe(c)===L; }).reduce(function(s,c){ return s+faltantePendienteCierre(c); },0);
     var kp = turnos.filter(function(c){ return localDe(c)===L; }).reduce(function(s,c){ return s+(Number(c.pagoParcial)||0); },0);
@@ -20723,7 +20853,7 @@ function registrarPagoLiquidacion(nombreEmp) {
   });
   var dosLoc = Object.keys(porL).length > 1;
   var txt = 'Registrar el pago de la liquidación de '+nombreEmp+':\n\n'+
-    (esFijo ? '• Sueldo fijo de '+_balNombreMes(mesLiq).toLowerCase()+' (lo que falta) → '+fmt(sueldo) : '• '+turnos.length+' turno'+(turnos.length===1?'':'s')+' ('+Math.floor(minPago/60)+'h '+Math.round(minPago%60)+'m a pagar) → sueldo '+fmt(sueldo))+(yaParcial ? ' (ya descontados '+fmt(yaParcial)+' pagados en parte)' : '')+'\n'+
+    (esFijo ? '• Sueldo fijo de '+_balNombreMes(mesLiq).toLowerCase()+' (lo que falta) → '+fmt(sueldo) : '• '+turnos.length+' turno'+(turnos.length===1?'':'s')+' ('+Math.floor(minPago/60)+'h '+Math.round(minPago%60)+'m a pagar'+(minNocheP ? ', de noche '+_hmTxt(minNocheP)+' a '+fmt(valorHoraNocheDe(nombreEmp, _mesR)) : '')+') → sueldo '+fmt(sueldo))+(yaParcial ? ' (ya descontados '+fmt(yaParcial)+' pagados en parte)' : '')+'\n'+
     (cons.length ? '• Consumos a descontar: −'+fmt(totCons)+'\n' : '')+
     (falt.length ? '• Faltantes de caja: −'+fmt(totFalt)+'\n' : '')+
     (deudaPrev ? '• Deuda de meses anteriores: −'+fmt(deudaPrev)+'\n' : '')+
@@ -20802,11 +20932,12 @@ function registrarPagoLiquidacion(nombreEmp) {
 
 // Agrupa lo que se liquida por local y por mes de los turnos: cada grupo es un
 // egreso de sueldo con su "mes al que corresponde" y su sucursal.
-function gruposLiquidacion(turnos, cons, falt){
+function gruposLiquidacion(turnos, cons, falt, mesRef){
   var grupos = {};
   var mesDe = function(f){ return fechaLocalStr(new Date(f)).slice(0,7); };
-  var g = function(L, mes){ var k = L+'|'+mes; return grupos[k] || (grupos[k] = { L: L, mes: mes, min: 0, turnos: [], consumos: 0, faltantes: 0, parcial: 0 }); };
-  turnos.forEach(function(c){ var x = g(localDe(c), mesDe(c.fecha)); x.min += minutosPagados(c); x.parcial += Number(c.pagoParcial) || 0; x.turnos.push(String(c.fecha)); });
+  var g = function(L, mes){ var k = L+'|'+mes; return grupos[k] || (grupos[k] = { L: L, mes: mes, min: 0, minHs: 0, minNoche: 0, turnos: [], consumos: 0, faltantes: 0, parcial: 0 }); };
+  // min = minutos al valor hora (las de noche, a su valor); minHs = horas a pagar de verdad.
+  turnos.forEach(function(c){ var x = g(localDe(c), mesDe(c.fecha)); x.min += minutosValor(c, mesRef); x.minHs += minutosPagados(c); x.minNoche += minutosNochePagados(c, mesRef); x.parcial += Number(c.pagoParcial) || 0; x.turnos.push(String(c.fecha)); });
   cons.forEach(function(c){ g(localDe(c), mesDe(c.fecha)).consumos += pendienteConsumo(c); });
   falt.forEach(function(c){ g(localDe(c), mesDe(c.fecha)).faltantes += faltantePendienteCierre(c); });
   return Object.keys(grupos).map(function(k){ return grupos[k]; });
@@ -20922,8 +21053,9 @@ function crearEgresosDeLiquidacion(nombreEmp, valorHora, grupos, medioSel, ahora
       fecha: fechaLocalStr(new Date()), ts: ahoraISO, medio: medioSel.medio, nota: 'Liquidación', liqClave: clave,
       caja: medioSel.caja || cajaTurnoActual() };
     var det = { id: id, rubro: 'sueldos', concepto: nombreEmp, empleado: nombreEmp, mes: x.mes, suc: x.L,
-      liq: { bruto: bruto, consumos: x.consumos, faltantes: x.faltantes, neto: neto, minutos: x.min, turnos: x.turnos.length, valorHora: valorHora },
+      liq: { bruto: bruto, consumos: x.consumos, faltantes: x.faltantes, neto: neto, minutos: x.minHs != null ? x.minHs : x.min, turnos: x.turnos.length, valorHora: valorHora },
       creado: ahoraISO, por: currentEmp ? currentEmp.nombre : 'Admin' };
+    if(x.minNoche){ det.liq.minNoche = x.minNoche; det.liq.valorHoraNoche = valorHoraNocheDe(nombreEmp, mesLiq); }
     pares.push([eg, det]);
   });
   var extra = Number(medioSel.extra) || 0;
@@ -21132,7 +21264,11 @@ function exportarLiquidacionPDF(nombre) {
   var minPagos   = misCierres.reduce(function(s,c){return s+(c.pagado?0:minutosPagados(c));},0);
   var minAdel    = misCierres.reduce(function(s,c){return s+(c.pagado?minutosPagados(c):0);},0);
   var yaParcial  = misCierres.reduce(function(s,c){return s+(c.pagado?0:(Number(c.pagoParcial)||0));},0);
-  var sueldo     = Math.max(0, Math.round((minPagos/60)*valorHora) - yaParcial);
+  var _mesP      = fechaLocalStr(rango.desde).slice(0,7);
+  var minValorP  = misCierres.reduce(function(s,c){return s+(c.pagado?0:minutosValor(c, _mesP));},0);
+  var minNocheP  = misCierres.reduce(function(s,c){return s+(c.pagado?0:minutosNochePagados(c, _mesP));},0);
+  var vhNocheP   = valorHoraNocheDe(nombre, _mesP);
+  var sueldo     = Math.max(0, Math.round((minValorP/60)*valorHora) - yaParcial);
   var pagosPer   = _pagosDelPeriodo(nombre, rango);
   var consumo    = consumos.filter(function(c){ var d=new Date(c.fecha); return c.tipo==='empleado'&&c.empleado===nombre&&!c.saldado&&d>=rango.desde&&d<=rango.hasta; }).reduce(function(s,c){return s+pendienteConsumo(c);},0);
   var faltante   = misCierres.reduce(function(s,c){ return s+faltantePendienteCierre(c); },0);
@@ -21147,8 +21283,9 @@ function exportarLiquidacionPDF(nombre) {
     var dur=c.durMinutos?Math.floor(c.durMinutos/60)+'h '+(c.durMinutos%60>0?c.durMinutos%60+'m':''):'—';
     var difTxt = ((c.arqueo && c.arqueo.diferencia<0) ? ' · <span style="color:#CC0000">faltante $'+Number(Math.abs(c.arqueo.diferencia)).toLocaleString('es-AR')+(c.arqueo.faltanteSaldado?' (ya descontado)':'')+'</span>' : '')+
       ((c.mp && c.mp.diferencia<0) ? ' · <span style="color:#CC0000">faltante Mercado Pago $'+Number(Math.abs(c.mp.diferencia)).toLocaleString('es-AR')+(c.mp.faltanteSaldado?' (ya descontado)':'')+'</span>' : '');
-    var mP = multTurno(c);
-    return '<tr><td>'+new Date(c.fecha).toLocaleDateString('es-AR')+(liqModoDos()?' · L'+localDe(c):'')+'</td><td>'+c.turno+'</td><td>'+fi+' → '+ff+'</td><td>'+dur+'</td><td'+(mP>1?' style="color:#b8860b;font-weight:bold"':'')+'>'+textoMult(mP)+(c.pagado?' <span style="color:#27ae60">(ya pagado)</span>':'')+'</td><td>'+c.cantVentas+' · $'+Number(c.total||0).toLocaleString('es-AR')+difTxt+'</td></tr>';
+    var mP = multTurno(c), nP = tieneValorNoche(nombre, _mesP) ? minutosNoche(c) : 0;
+    if(c.manual){ var _hh = function(t){ return t ? new Date(t).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit',hour12:false}) : '—'; }; fi = c.desde || _hh(c._ini); ff = c.hasta || _hh(c._fin); }
+    return '<tr><td>'+new Date(c.fecha).toLocaleDateString('es-AR')+(liqModoDos()?' · L'+localDe(c):'')+'</td><td>'+c.turno+'</td><td>'+fi+' → '+ff+'</td><td>'+dur+(nP ? '<br><span style="color:#555">🌙 noche '+_hmTxt(nP)+'</span>' : '')+'</td><td'+(mP>1?' style="color:#b8860b;font-weight:bold"':'')+'>'+textoMult(mP)+(c.pagado?' <span style="color:#27ae60">(ya pagado)</span>':'')+'</td><td>'+c.cantVentas+' · $'+Number(c.total||0).toLocaleString('es-AR')+difTxt+'</td></tr>';
   }).join('');
 
   var contenido=
@@ -21161,6 +21298,9 @@ function exportarLiquidacionPDF(nombre) {
       (minAdel>0 ? '<div class="kpi"><div class="l">Ya adelantado</div><div class="v" style="color:#27ae60">'+Math.floor(minAdel/60)+'h '+(minAdel%60>0?Math.round(minAdel%60)+'m':'')+'</div></div>' : '')+
       (minPagos !== totalMin ? '<div class="kpi"><div class="l">Horas a pagar</div><div class="v">'+Math.floor(minPagos/60)+'h '+(minPagos%60>0?Math.round(minPagos%60)+'m':'')+'</div></div>' : '')+
       '<div class="kpi"><div class="l">Valor hora</div><div class="v">$'+Number(valorHora).toLocaleString('es-AR')+'</div></div>'+
+      (minNocheP > 0 ? '<div class="kpi"><div class="l">De día (a pagar)</div><div class="v">'+_hmTxt(minPagos - minNocheP)+'</div></div>'+
+        '<div class="kpi"><div class="l">De noche 00 a 08 (a pagar)</div><div class="v">'+_hmTxt(minNocheP)+'</div></div>'+
+        '<div class="kpi"><div class="l">Valor hora de noche</div><div class="v">$'+Number(vhNocheP).toLocaleString('es-AR')+'</div></div>' : '')+
       '<div class="kpi"><div class="l">Sueldo bruto</div><div class="v" style="color:#27ae60">$'+Number(sueldo).toLocaleString('es-AR')+'</div></div>')+
       '<div class="kpi"><div class="l">Consumos</div><div class="v" style="color:#e74c3c">$'+Number(consumo).toLocaleString('es-AR')+'</div></div>'+
       '<div class="kpi"><div class="l">Faltantes de caja</div><div class="v" style="color:#e74c3c">$'+Number(faltante).toLocaleString('es-AR')+'</div></div>'+
@@ -21170,7 +21310,7 @@ function exportarLiquidacionPDF(nombre) {
         var mc = misCierres.filter(function(c){ return localDe(c)===L; });
         var kc = consumos.filter(function(c){ var d=new Date(c.fecha); return localDe(c)===L&&c.tipo==='empleado'&&c.empleado===nombre&&!c.saldado&&d>=rango.desde&&d<=rango.hasta; }).reduce(function(s,c){return s+pendienteConsumo(c);},0);
         if(!mc.length && !kc) return '';
-        var paga = Math.round((mc.reduce(function(s,c){return s+(c.pagado?0:minutosPagados(c));},0)/60)*valorHora) - mc.reduce(function(s,c){return s+(c.pagado?0:(Number(c.pagoParcial)||0));},0) - kc - mc.reduce(function(s,c){ return s+faltantePendienteCierre(c); },0);
+        var paga = Math.round((mc.reduce(function(s,c){return s+(c.pagado?0:minutosValor(c, _mesP));},0)/60)*valorHora) - mc.reduce(function(s,c){return s+(c.pagado?0:(Number(c.pagoParcial)||0));},0) - kc - mc.reduce(function(s,c){ return s+faltantePendienteCierre(c); },0);
         return '<div class="kpi"><div class="l">Paga Limay '+L+'</div><div class="v">$'+Number(paga).toLocaleString('es-AR')+'</div></div>';
       }).join('') : '')+
     '</div>'+
@@ -21225,7 +21365,10 @@ function exportarPDFEmpleado(nombre) {
   // Lo que le corresponde cobrar: mismas cuentas que la liquidación del admin
   // (horas a cobrar × valor hora, menos consumos y faltantes sin descontar).
   var yaParcial = misCierres.reduce(function(s,c){ return s+(c.pagado?0:(Number(c.pagoParcial)||0)); },0);
-  var sueldo = Math.max(0, Math.round((minACobrar/60)*valorHora) - yaParcial);
+  var _mesE = fechaLocalStr(rango.desde).slice(0,7);
+  var minValorE = misCierres.reduce(function(s,c){ return s+(c.pagado?0:minutosValor(c, _mesE)); },0);
+  var minNocheE = misCierres.reduce(function(s,c){ return s+(c.pagado?0:minutosNochePagados(c, _mesE)); },0);
+  var sueldo = Math.max(0, Math.round((minValorE/60)*valorHora) - yaParcial);
   var pagosPer = _pagosDelPeriodo(nombre, rango);
   var consumoADescontar = misConsumos.reduce(function(s,c){ return s+pendienteConsumo(c); },0);
   var faltanteADescontar = misCierres.reduce(function(s,c){ return s+faltantePendienteCierre(c); },0);
@@ -21246,6 +21389,8 @@ function exportarPDFEmpleado(nombre) {
   var D = {
     nombre: nombre, periodo: periodoTxt, generado: new Date().toLocaleString('es-AR'),
     valorHora: valorHora, horasACobrar: txtHs(minACobrar), sueldo: sueldo,
+    noche: minNocheE > 0 ? { dia: txtHs(minACobrar - minNocheE), noche: txtHs(minNocheE), vhNoche: valorHoraNocheDe(nombre, _mesE),
+      plataDia: Math.round((minACobrar - minNocheE)/60*valorHora), plataNoche: Math.round(minNocheE/60*valorHoraNocheDe(nombre, _mesE)) } : null,
     consumo: consumoADescontar, faltante: faltanteADescontar, total: totalACobrar,
     nTurnos: misCierres.length, horasTotales: txtHs(minValen), hayEspecial: hayEspecial,
     yaPagadas: minYaPagos > 0 ? txtHs(minYaPagos) : '', totalConsumo: totalConsumo, yaParcial: yaParcial, deuda: deudaAnt,
@@ -21254,7 +21399,8 @@ function exportarPDFEmpleado(nombre) {
     estados: pagosPer.estados, pagos: pagosPer.pagos.map(function(p){ return { fecha: p.descuento ? 'Descontado' : _diaMes(p.fecha), monto: Math.round(p.monto), mes: _balNombreMes(p.mes), cubrio: p.cubrio }; }),
     turnos: misCierres.map(function(c){
       var m = multTurno(c);
-      return { dia: diaTxt(c.fecha)+(liqModoDos()?' · Limay '+localDe(c):''), horario: hora(c.horaInicio)+' a '+hora(c.horaFin),
+      var nT = tieneValorNoche(nombre, _mesE) ? minutosNoche(c) : 0;
+      return { dia: diaTxt(c.fecha)+(liqModoDos()?' · Limay '+localDe(c):''), horario: (c.manual ? (c.desde ? c.desde+' a '+c.hasta : 'a mano') : hora(c.horaInicio)+' a '+hora(c.horaFin))+(nT ? ' · noche '+txtHs(nT) : ''),
                dur: c.durMinutos ? txtHs(c.durMinutos) : '—', mult: m>1 ? textoMult(m) : '', pagado: !!c.pagado };
     }),
     consumos: misConsumos.map(function(c){
@@ -21283,6 +21429,10 @@ function exportarPDFEmpleado(nombre) {
     (D.esFijo
       ? fila('Sueldo acordado de '+D.mesNombre, $f(D.fijoAcordado), '#111', true)+
         (D.yaCobrado > 0 ? fila('Ya cobrado en '+D.mesNombre, '− '+$f(D.yaCobrado), '#27ae60') : '')
+      : D.noche
+      ? fila('Horas de día (08 a 24)', D.noche.dia+' × '+$f(D.valorHora)+' = '+$f(D.noche.plataDia))+
+        fila('Horas de noche (00 a 08)', D.noche.noche+' × '+$f(D.noche.vhNoche)+' = '+$f(D.noche.plataNoche))+
+        fila('Sueldo'+(D.yaParcial ? ' − ya pagado en parte' : ''), $f(D.sueldo), '#111', true)
       : fila('Horas a cobrar', D.horasACobrar)+
         fila('Valor de tu hora', $f(D.valorHora))+
         fila('Sueldo ('+D.horasACobrar+' × '+$f(D.valorHora)+')'+(D.yaParcial ? ' − ya pagado en parte' : ''), $f(D.sueldo), '#111', true))+
@@ -21363,6 +21513,10 @@ function descargarPDFEmpleadoMovil(D, btn){
       if(D.esFijo){
         fila('Sueldo acordado de '+D.mesNombre, $f(D.fijoAcordado), null, true);
         if(D.yaCobrado > 0) fila('Ya cobrado en '+D.mesNombre, '- '+$f(D.yaCobrado), [39,174,96]);
+      } else if(D.noche){
+        fila('Horas de dia (08 a 24)', D.noche.dia+' x '+$f(D.valorHora)+' = '+$f(D.noche.plataDia));
+        fila('Horas de noche (00 a 08)', D.noche.noche+' x '+$f(D.noche.vhNoche)+' = '+$f(D.noche.plataNoche));
+        fila('Sueldo'+(D.yaParcial ? ' - ya pagado en parte' : ''), $f(D.sueldo), null, true);
       } else {
         fila('Horas a cobrar', D.horasACobrar);
         fila('Valor de tu hora', $f(D.valorHora));
@@ -25990,7 +26144,7 @@ function _balCostos(mes, pool, cierres, rango){
       var x = emps[c.empleado];
       if(!x || x.forma !== 'mensual' || c.pagado) return;
       if(!(x.vh > 0)){ sinValor[c.empleado] = true; return; }
-      _balSumar(cols[L].pend, c.empleado, Math.round(minutosPagados(c) / 60 * x.vh));
+      _balSumar(cols[L].pend, c.empleado, Math.round(minutosValor(c, mes) / 60 * x.vh));
     });
   });
   // Sueldo fijo: no se estima nada pendiente (se cobra en parte con consumos);
@@ -31546,7 +31700,7 @@ function renderEmpAdmin() {
 
     // Valor hora
     var vh    = esEquipoDueno() ? valorHoraDe(emp.nombre) : (parseFloat(emp.valorHora)||0);
-    var sueldo= vh>0 ? fmt(Math.round((minutos/60)*vh)) : '—';
+    var sueldo= vh>0 ? fmt(Math.round((esEquipoDueno() ? turnosMes.reduce(function(s,c){ return s+minutosValor(c); },0) : minutos)/60*vh)) : '—';
 
     var esDelivery = empEsDelivery(emp);
     var dispDeliv  = esDelivery && !!emp.disponibleDelivery;
