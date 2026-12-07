@@ -32967,7 +32967,7 @@ function renderRecepMercSelector() {
           (aMedias ? '<div class="sub" style="color:var(--gold)">📝 a medias: '+Object.keys(aMedias.cant).length+' cargados</div>' : '')+
           '</div>';
       }).join('')+
-    '</div>';
+    '</div>'+htmlRecepcionesRecientes();
 }
 
 function abrirRecepMercProveedor(idx) {
@@ -33174,61 +33174,313 @@ function agregarProdARm(name) {
   abrirRecepMercProveedor(prov.nombre);
 }
 
+// ── CONFIRMAR RECEPCIÓN: revisar contra la boleta, subir y comprobar ───────
+// 1) Antes de subir se muestra el resumen para compararlo con la boleta
+//    (Corregir vuelve a la lista sin perder nada).
+// 2) Al subir, se le pregunta a la nube cuánto stock quedó de cada producto y
+//    se marca lo que no coincida.
+// 3) Desde "Recepciones recientes" se puede corregir una ya subida: se suma o
+//    resta solo la diferencia y queda anotado quién la corrigió.
+// Las cantidades se leen de la pantalla aunque el producto no aparezca en la
+// lista de productos de este equipo (antes se salteaba sin avisar, que es lo
+// que hacía que a veces un producto recién creado quedara sin su stock).
+function _rvEsc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function _rvQuien(){ return _recepEmp ? _recepEmp.nombre : (currentEmp ? currentEmp.nombre : 'Recepción'); }
+function _rvOverlay(id){
+  var ov = document.getElementById(id);
+  if(!ov){
+    ov = document.createElement('div');
+    ov.id = id;
+    ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.92);z-index:2400;display:flex;align-items:flex-start;justify-content:center;padding:16px;overflow-y:auto';
+    document.body.appendChild(ov);
+  }
+  ov.style.display = 'flex';
+  return ov;
+}
+function _rvCerrar(id){ var ov = document.getElementById(id); if(ov) ov.style.display = 'none'; }
+var _rvBtn = 'border-radius:6px;padding:12px;font-family:Oswald,sans-serif;font-size:.8rem;letter-spacing:1px;cursor:pointer;';
+
+function _leerLineasRecepcion() {
+  var inv = getStockInv();
+  var lineas = [];
+  var vistos = {};
+  _rmLista.forEach(function(name, i){
+    var inp = document.getElementById('rmCant'+i);
+    if(!inp) return;
+    var cant = parseFloat(inp.value)||0;
+    if(!(cant > 0)) return;
+    if(vistos[name]){ vistos[name].cant += cant; return; }
+    var p = PRODUCTS.find(function(x){ return x.name===name; });
+    var costo = (p && p.costo) || (inv[name] && inv[name].costo) || 0;
+    var stockAntes = inv[name] ? (Number(inv[name].stock)||0) : 0;
+    var l = { nombre: name, cant: cant, costo: costo, stockAntes: stockAntes, nuevo: !inv[name] || (window.__rvNuevos && window.__rvNuevos[name]) };
+    vistos[name] = l;
+    lineas.push(l);
+  });
+  var posCarga = function(n){ var k = _rmOrden.indexOf(n); return k === -1 ? 1e9 : k; };
+  return lineas.map(function(l, k){ l._k = k; return l; })
+    .sort(function(a,b){ return (posCarga(a.nombre) - posCarga(b.nombre)) || (a._k - b._k); });
+}
+
 function confirmarRecepcionMerc() {
   var prov = rmProv();
   if(!prov){ showToast('⚠ No se encontró el proveedor de esta recepción. No se cargó nada: volvé a abrirlo.', true); return; }
-  var items = _rmLista;
+  guardarBorradorRecep();
+  var lineas = _leerLineasRecepcion();
+  if(!lineas.length){ showToast('Ingresá al menos una cantidad recibida',true); return; }
+  var totU = 0, totC = 0;
+  lineas.forEach(function(l){ totU += l.cant; totC += l.costo*l.cant; });
+  var ov = _rvOverlay('lrRecepRevOv');
+  ov.innerHTML =
+    '<div style="background:var(--surface);border-radius:10px;padding:18px;width:520px;max-width:96vw;margin:auto">'+
+      '<div style="font-family:Oswald,sans-serif;font-size:.85rem;letter-spacing:2px;color:var(--gold);text-transform:uppercase">🧾 Revisá contra la boleta</div>'+
+      '<div style="font-size:.75rem;color:var(--gray);margin:4px 0 12px">'+_rvEsc(prov.nombre)+' · todavía NO se subió nada. Fijate renglón por renglón que coincida con la boleta.</div>'+
+      '<div style="display:grid;grid-template-columns:1fr 70px 110px;gap:6px;font-size:.6rem;color:var(--gray);text-transform:uppercase;letter-spacing:1px;font-family:Oswald,sans-serif;padding:0 4px 4px"><span>Producto</span><span style="text-align:right">Recibido</span><span style="text-align:right">Stock</span></div>'+
+      lineas.map(function(l){
+        return '<div style="display:grid;grid-template-columns:1fr 70px 110px;gap:6px;align-items:center;padding:8px 4px;border-top:1px solid var(--border);font-size:.82rem">'+
+          '<span style="color:var(--white);min-width:0">'+_rvEsc(l.nombre)+(l.nuevo?' <span style="color:var(--green);font-size:.66rem;font-family:Oswald,sans-serif">✚ NUEVO</span>':'')+'</span>'+
+          '<span style="text-align:right;color:var(--gold);font-family:Oswald,sans-serif;font-size:.95rem">'+l.cant+' u.</span>'+
+          '<span style="text-align:right;color:var(--gray);font-size:.74rem">'+l.stockAntes+' → <b style="color:var(--white)">'+(l.stockAntes+l.cant)+'</b></span>'+
+        '</div>';
+      }).join('')+
+      '<div style="border-top:2px solid var(--border);margin-top:4px;padding:10px 4px;display:flex;justify-content:space-between;font-size:.82rem;color:var(--white)">'+
+        '<span><b>'+lineas.length+'</b> producto'+(lineas.length!==1?'s':'')+' · <b>'+totU+'</b> unidades</span>'+
+        (totC>0 ? '<span style="color:var(--gray)">Costo '+fmt(totC)+'</span>' : '')+
+      '</div>'+
+      '<button type="button" id="rvSubir" style="width:100%;margin-top:6px;background:var(--green);color:var(--black);border:none;font-weight:700;'+_rvBtn+'">✓ Coincide con la boleta, subir</button>'+
+      '<button type="button" id="rvCorregir" style="width:100%;margin-top:8px;background:none;border:1px solid var(--gold);color:var(--gold);'+_rvBtn+'">✏️ Corregir (vuelvo a la lista)</button>'+
+    '</div>';
+  document.getElementById('rvCorregir').onclick = function(){ _rvCerrar('lrRecepRevOv'); };
+  document.getElementById('rvSubir').onclick = function(){
+    this.disabled = true;
+    _subirRecepcionMerc(prov, _leerLineasRecepcion());
+  };
+}
+
+function _subirRecepcionMerc(prov, lineas) {
+  if(!lineas.length){ _rvCerrar('lrRecepRevOv'); showToast('Ingresá al menos una cantidad recibida',true); return; }
   var inv = getStockInv();
   var movItems = [];
   var totalCosto = 0;
-
-  items.forEach(function(name, i){
-    var p = PRODUCTS.find(function(x){return x.name===name;});
-    if(!p) return;
-    var cant = parseFloat(document.getElementById('rmCant'+i).value)||0;
-
-    // Sumar al stock si hay cantidad
-    if(cant>0){
-      if(!inv[p.name]) inv[p.name]={stock:0,minimo:5};
-      inv[p.name].stock += cant;
-      movItems.push({nombre:p.name, qty:cant, precio:p.costo||0, subtotal:(p.costo||0)*cant, stock:inv[p.name].stock});
-      totalCosto += (p.costo||0)*cant;
-    }
+  lineas.forEach(function(l){
+    if(!inv[l.nombre]) inv[l.nombre] = {stock:0, minimo:5};
+    inv[l.nombre].stock = (Number(inv[l.nombre].stock)||0) + l.cant;
+    movItems.push({nombre:l.nombre, qty:l.cant, precio:l.costo, subtotal:l.costo*l.cant, stock:inv[l.nombre].stock});
+    totalCosto += l.costo*l.cant;
   });
-
-  if(!movItems.length){
-    showToast('Ingresá al menos una cantidad recibida',true);
-    return;
-  }
-  // En el orden en que el empleado los fue cargando (el de la boleta), no en
-  // el de la lista del proveedor — así se controla renglón por renglón.
-  var posCarga = function(n){ var k = _rmOrden.indexOf(n); return k === -1 ? 1e9 : k; };
-  movItems = movItems.map(function(it, k){ it._k = k; return it; })
-    .sort(function(a,b){ return (posCarga(a.nombre) - posCarga(b.nombre)) || (a._k - b._k); })
-    .map(function(it){ delete it._k; return it; });
-
+  var resumen = 'Recepción de '+prov.nombre+' — '+movItems.length+' producto'+(movItems.length>1?'s':'');
   window.__lrStockInvCache = inv;
-  guardarOperacionProtegida('StockInv', getStockInv, 'Recepción de '+prov.nombre+' — '+movItems.length+' producto'+(movItems.length>1?'s':''));
+  var promesa = guardarOperacionProtegida('StockInv', getStockInv, resumen) || Promise.resolve();
   filterAll();
 
+  var movId = Date.now();
   var movs=getMovimientos();
-  movs.push({
-    id:Date.now(),
-    fecha:new Date().toISOString(),
-    tipo:'ingreso',
-    resumen:'Recepción de '+prov.nombre+' — '+movItems.length+' producto'+(movItems.length>1?'s':''),
-    total:totalCosto,
-    responsable:_recepEmp?_recepEmp.nombre:'Recepción',
-    extra:prov.nombre,
-    items:movItems
-  });
+  movs.push({ id:movId, fecha:new Date().toISOString(), tipo:'ingreso', resumen:resumen, total:totalCosto,
+    responsable:_rvQuien(), extra:prov.nombre, items:movItems, verificada:{por:_rvQuien(), en:new Date().toISOString()} });
   if(movs.length>2000)movs=movs.slice(-2000);
   saveMovimientos(movs);
   autoSaveNow();
 
   var bRecep = leerBorradoresRecep(); delete bRecep[prov.nombre]; escribirBorradoresRecep(bRecep);
   _rmOrden = [];
+  window.__rvNuevos = {};
   initRecepMerc();
+
+  var esperado = {};
+  movItems.forEach(function(it){ esperado[it.nombre] = it.stock; });
+  _mostrarComprobacionRecep(prov.nombre, movItems, esperado, promesa);
+}
+
+// Lee el stock de cada producto directo de la nube (no de la copia del equipo).
+function _stockNubeDe(nombres) {
+  if(!window.__lrDB || !window.__lrCOL || !window.__lrIdSeguro) return Promise.reject(new Error('sin nube'));
+  var col = window.__lrDB.collection(window.__lrCOL.inventario);
+  var lect = Promise.all(nombres.map(function(n){
+    return col.doc(window.__lrIdSeguro(n)).get({source:'server'}).then(function(d){
+      return { nombre: n, existe: d.exists, stock: d.exists ? (Number((d.data()||{}).stock)||0) : null };
+    });
+  }));
+  var tiempo = new Promise(function(_, rej){ setTimeout(function(){ rej(new Error('tiempo')); }, 15000); });
+  return Promise.race([lect, tiempo]);
+}
+
+function _mostrarComprobacionRecep(provNombre, movItems, esperado, promesa) {
+  var ov = _rvOverlay('lrRecepRevOv');
+  ov.innerHTML =
+    '<div style="background:var(--surface);border-radius:10px;padding:18px;width:520px;max-width:96vw;margin:auto">'+
+      '<div style="font-family:Oswald,sans-serif;font-size:.85rem;letter-spacing:2px;color:var(--gold);text-transform:uppercase">⏳ Subiendo y comprobando…</div>'+
+      '<div style="font-size:.75rem;color:var(--gray);margin-top:6px">'+_rvEsc(provNombre)+' · no cierres esta pantalla, tarda unos segundos.</div>'+
+    '</div>';
+  Promise.resolve(promesa).catch(function(){}).then(function(){
+    return _stockNubeDe(movItems.map(function(it){ return it.nombre; }));
+  }).then(function(res){
+    var malos = 0;
+    var filas = res.map(function(r){
+      var esp = esperado[r.nombre];
+      var it = movItems.find(function(x){ return x.nombre === r.nombre; }) || {};
+      var estado, color, extra = '';
+      if(!r.existe){ estado = '⚠️'; color = 'var(--red)'; malos++; extra = 'No está en la nube'; }
+      else if(r.stock === esp){ estado = '✅'; color = 'var(--green)'; }
+      else if(r.stock < esp){ estado = '⚠️'; color = 'var(--red)'; malos++; extra = 'Faltan '+(esp - r.stock)+' (esperaba '+esp+')'; }
+      else { estado = 'ℹ️'; color = 'var(--gold)'; extra = 'Hay '+(r.stock - esp)+' más de lo esperado (otro ingreso)'; }
+      var falta = (!r.existe) ? it.qty : (r.stock < esp ? esp - r.stock : 0);
+      return '<div style="padding:8px 4px;border-top:1px solid var(--border);font-size:.82rem">'+
+        '<div style="display:flex;justify-content:space-between;gap:8px"><span style="color:var(--white)">'+estado+' '+_rvEsc(r.nombre)+'</span>'+
+        '<span style="color:var(--gray);white-space:nowrap">+'+it.qty+' u. · nube: <b style="color:'+color+'">'+(r.existe ? r.stock : '—')+'</b></span></div>'+
+        (extra ? '<div style="font-size:.72rem;color:'+color+';margin-top:3px">'+extra+'</div>' : '')+
+        (falta > 0 ? '<button type="button" data-n="'+_rvEsc(r.nombre)+'" data-f="'+falta+'" data-b="'+(r.existe ? r.stock : 0)+'" class="rvSumarFalta" style="margin-top:6px;background:none;border:1px solid var(--red);color:var(--red);border-radius:5px;padding:7px 10px;font-family:Oswald,sans-serif;font-size:.72rem;cursor:pointer">➕ Sumar los '+falta+' que faltan</button>' : '')+
+      '</div>';
+    }).join('');
+    ov.innerHTML =
+      '<div style="background:var(--surface);border-radius:10px;padding:18px;width:520px;max-width:96vw;margin:auto">'+
+        '<div style="font-family:Oswald,sans-serif;font-size:.85rem;letter-spacing:2px;color:'+(malos?'var(--red)':'var(--green)')+';text-transform:uppercase">'+(malos ? '⚠️ Hay '+malos+' producto'+(malos!==1?'s':'')+' que no coincide'+(malos!==1?'n':'') : '✅ Recepción subida y comprobada')+'</div>'+
+        '<div style="font-size:.75rem;color:var(--gray);margin:4px 0 10px">'+_rvEsc(provNombre)+' · esto es lo que quedó en la nube.'+(malos ? ' Si en este rato se vendió alguno, la diferencia puede ser la venta: fijate antes de sumar.' : '')+'</div>'+
+        filas+
+        '<div style="font-size:.7rem;color:var(--gray);margin-top:10px">Si cargaste mal una cantidad, corregila en <b>🧾 Recepciones recientes</b> (al elegir proveedor).</div>'+
+        '<button type="button" id="rvListo" style="width:100%;margin-top:12px;background:var(--green);color:var(--black);border:none;font-weight:700;'+_rvBtn+'">Listo</button>'+
+      '</div>';
+    document.getElementById('rvListo').onclick = function(){ _rvCerrar('lrRecepRevOv'); renderRecepMercSelector(); };
+    Array.prototype.forEach.call(ov.querySelectorAll('.rvSumarFalta'), function(b){
+      b.onclick = function(){
+        var n = b.getAttribute('data-n'), f = Number(b.getAttribute('data-f'))||0;
+        if(!(f > 0)) return;
+        if(!confirm('¿Sumar '+f+' u. de '+n+' al stock?\n\nHacelo solo si la boleta dice que entraron y no se vendieron en este rato.')) return;
+        b.disabled = true;
+        _sumarStockRecep(n, f, 'Completa recepción de '+provNombre+' (no se había sumado)', null, Number(b.getAttribute('data-b'))||0);
+        b.textContent = '✅ Sumado';
+      };
+    });
+  }).catch(function(){
+    ov.innerHTML =
+      '<div style="background:var(--surface);border-radius:10px;padding:18px;width:520px;max-width:96vw;margin:auto">'+
+        '<div style="font-family:Oswald,sans-serif;font-size:.85rem;letter-spacing:2px;color:var(--gold);text-transform:uppercase">💾 Recepción guardada</div>'+
+        '<div style="font-size:.78rem;color:var(--light);margin:8px 0">No se pudo comprobar con la nube (sin señal o muy lenta). Lo cargado quedó guardado en este equipo y se sube solo cuando vuelva la señal.</div>'+
+        '<div style="font-size:.72rem;color:var(--gray)">Después revisala en <b>🧾 Recepciones recientes</b>.</div>'+
+        '<button type="button" id="rvListo" style="width:100%;margin-top:12px;background:var(--green);color:var(--black);border:none;font-weight:700;'+_rvBtn+'">Listo</button>'+
+      '</div>';
+    document.getElementById('rvListo').onclick = function(){ _rvCerrar('lrRecepRevOv'); renderRecepMercSelector(); };
+  });
+}
+
+// Suma (o resta, con cant negativa) stock como diferencia y deja el ajuste anotado.
+// base (opcional): el stock que la nube informó recién. Se toma como punto de
+// partida en este equipo, así se sube exactamente la diferencia y no se
+// arrastra nada que el equipo tuviera pendiente de ese producto.
+function _sumarStockRecep(nombre, cant, nota, corrigeA, base) {
+  var inv = getStockInv();
+  if(!inv[nombre]) inv[nombre] = {stock:0, minimo:5};
+  if(typeof base === 'number'){
+    inv[nombre].stock = base;
+    var ult = window.__lrSync && window.__lrSync.ultimoInventarioSnapshot;
+    if(ult) ult[nombre] = { stock: base, minimo: (ult[nombre] ? ult[nombre].minimo : inv[nombre].minimo) };
+  }
+  var antes = Number(inv[nombre].stock)||0;
+  var despues = antes + cant;
+  inv[nombre].stock = despues;
+  window.__lrStockInvCache = inv;
+  guardarOperacionProtegida('StockInv', getStockInv, nota+': '+nombre+' '+(cant>0?'+':'')+cant);
+  var mm = getMovimientos();
+  var mov = { id: Date.now()+Math.random(), fecha: new Date().toISOString(), tipo: 'ajuste-stock', producto: nombre,
+    cantidad: cant, stockAntes: antes, stockDespues: despues, responsable: _rvQuien(), nota: nota };
+  if(corrigeA) mov.corrigeRecepcion = corrigeA;
+  mm.push(mov);
+  if(mm.length > 2000) mm = mm.slice(-2000);
+  saveMovimientos(mm);
+  autoSaveNow();
+  if(typeof filterAll === 'function') filterAll();
+  return { antes: antes, despues: despues };
+}
+
+// Recepciones de los últimos 3 días de ESTE local (las anuladas no se corrigen).
+function recepcionesRecientes() {
+  var desde = Date.now() - 3*86400000;
+  return getMovimientos().filter(function(m){
+    return m && m.tipo === 'ingreso' && m.items && m.items.length && new Date(m.fecha).getTime() >= desde;
+  }).slice().sort(function(a,b){ return new Date(b.fecha) - new Date(a.fecha); });
+}
+function htmlRecepcionesRecientes() {
+  var lista = recepcionesRecientes();
+  if(!lista.length) return '';
+  return '<div style="margin-top:18px;font-family:Oswald,sans-serif;font-size:.72rem;letter-spacing:2px;color:var(--gold);text-transform:uppercase">🧾 Recepciones recientes</div>'+
+    '<div style="font-size:.68rem;color:var(--gray);margin:2px 0 8px">Últimos 3 días. Si algo se cargó mal, tocá Corregir.</div>'+
+    lista.slice(0, 15).map(function(m){
+      var f = new Date(m.fecha).toLocaleString('es-AR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+      var u = m.items.reduce(function(s,it){ return s + (Number(it.qty)||0); }, 0);
+      var prov = (m.extra && m.extra !== 'Recepción de mercadería') ? m.extra : 'Ingreso suelto';
+      return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 10px;border:1px solid var(--border);border-radius:6px;margin-bottom:6px">'+
+        '<div style="min-width:0;font-size:.8rem;color:var(--white)">'+(m.anulada?'<s>':'')+_rvEsc(prov)+(m.anulada?'</s> <span style="color:var(--red);font-size:.66rem">ANULADA</span>':'')+
+          '<div style="font-size:.68rem;color:var(--gray)">'+f+' · '+m.items.length+' prod. · '+u+' u. · '+_rvEsc(m.responsable||'—')+
+          (m.correcciones && m.correcciones.length ? ' · <span style="color:var(--gold)">✏️ corregida</span>' : '')+'</div></div>'+
+        (m.anulada ? '' : '<button type="button" onclick="abrirCorregirRecepcion(\''+String(m.id)+'\')" style="background:none;border:1px solid var(--gold);color:var(--gold);border-radius:5px;padding:7px 10px;font-family:Oswald,sans-serif;font-size:.72rem;cursor:pointer;white-space:nowrap">✏️ Corregir</button>')+
+      '</div>';
+    }).join('');
+}
+
+function abrirCorregirRecepcion(movId) {
+  var m = getMovimientos().find(function(x){ return String(x.id) === String(movId); });
+  if(!m || m.tipo !== 'ingreso' || !m.items){ showToast('No se encontró esa recepción', true); return; }
+  if(m.anulada){ showToast('Esa recepción está anulada', true); return; }
+  var prov = (m.extra && m.extra !== 'Recepción de mercadería') ? m.extra : 'Ingreso suelto';
+  var f = new Date(m.fecha).toLocaleString('es-AR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+  var ov = _rvOverlay('lrRecepCorrOv');
+  ov.innerHTML =
+    '<div style="background:var(--surface);border-radius:10px;padding:18px;width:520px;max-width:96vw;margin:auto">'+
+      '<div style="font-family:Oswald,sans-serif;font-size:.85rem;letter-spacing:2px;color:var(--gold);text-transform:uppercase">✏️ Corregir recepción</div>'+
+      '<div style="font-size:.75rem;color:var(--gray);margin:4px 0 12px">'+_rvEsc(prov)+' · '+f+' · '+_rvEsc(m.responsable||'—')+'<br>Poné la cantidad que dice la boleta. Se suma o resta del stock solo la diferencia. Con 0 se saca ese producto.</div>'+
+      m.items.map(function(it, i){
+        return '<div style="display:grid;grid-template-columns:1fr 64px 80px;gap:8px;align-items:center;padding:7px 4px;border-top:1px solid var(--border);font-size:.82rem">'+
+          '<span style="color:var(--white);min-width:0">'+_rvEsc(it.nombre)+'</span>'+
+          '<span style="color:var(--gray);font-size:.72rem;text-align:right">subido '+it.qty+'</span>'+
+          '<input type="number" min="0" inputmode="numeric" id="rcCant'+i+'" value="'+(Number(it.qty)||0)+'" style="width:100%;box-sizing:border-box;background:var(--dark);border:1.5px solid var(--border);border-radius:5px;padding:8px;color:var(--white);font-size:.9rem;text-align:center">'+
+        '</div>';
+      }).join('')+
+      '<button type="button" id="rcGuardar" style="width:100%;margin-top:12px;background:var(--gold);color:var(--black);border:none;font-weight:700;'+_rvBtn+'">✓ Guardar corrección</button>'+
+      '<button type="button" id="rcCancelar" style="width:100%;margin-top:8px;background:none;border:1px solid var(--border);color:var(--gray);'+_rvBtn+'">Cancelar</button>'+
+    '</div>';
+  document.getElementById('rcCancelar').onclick = function(){ _rvCerrar('lrRecepCorrOv'); };
+  document.getElementById('rcGuardar').onclick = function(){ guardarCorreccionRecepcion(movId); };
+}
+
+function guardarCorreccionRecepcion(movId) {
+  var movs = getMovimientos();
+  var m = movs.find(function(x){ return String(x.id) === String(movId); });
+  if(!m || !m.items || m.anulada){ showToast('No se encontró esa recepción', true); _rvCerrar('lrRecepCorrOv'); return; }
+  var cambios = [];
+  for(var i=0; i<m.items.length; i++){
+    var inp = document.getElementById('rcCant'+i);
+    if(!inp) continue;
+    var txt = String(inp.value).trim();
+    var nuevo = txt === '' ? NaN : Number(txt);
+    if(!(nuevo >= 0)){ showToast('Revisá la cantidad de '+m.items[i].nombre, true); return; }
+    var viejo = Number(m.items[i].qty)||0;
+    if(nuevo !== viejo) cambios.push({ i: i, nombre: m.items[i].nombre, antes: viejo, despues: nuevo, dif: nuevo - viejo });
+  }
+  if(!cambios.length){ showToast('No cambiaste ninguna cantidad'); _rvCerrar('lrRecepCorrOv'); return; }
+  var inv = getStockInv();
+  var resumen = cambios.map(function(c){
+    var s = inv[c.nombre] ? Number(inv[c.nombre].stock)||0 : 0;
+    return '• '+c.nombre+': '+c.antes+' → '+c.despues+' ('+(c.dif>0?'+':'')+c.dif+' al stock: '+s+' → '+(s+c.dif)+')';
+  }).join('\n');
+  if(!confirm('¿Guardar la corrección?\n\n'+resumen)) return;
+  var quien = _rvQuien();
+  var nota = 'Corrección de '+(m.resumen||'recepción');
+  cambios.forEach(function(c){
+    _sumarStockRecep(c.nombre, c.dif, nota, m.id);
+    var it = m.items[c.i];
+    it.qty = c.despues;
+    it.subtotal = (Number(it.precio)||0) * c.despues;
+  });
+  m.items = m.items.filter(function(it){ return (Number(it.qty)||0) > 0; });
+  m.total = m.items.reduce(function(s,it){ return s + (Number(it.subtotal)||0); }, 0);
+  m.correcciones = (m.correcciones||[]).concat([{ por: quien, en: new Date().toISOString(),
+    cambios: cambios.map(function(c){ return { nombre: c.nombre, antes: c.antes, despues: c.despues }; }) }]);
+  if(!m.items.length) m.anulada = { por: quien, en: new Date().toISOString(), motivo: 'corregida a 0' };
+  movs = getMovimientos();
+  saveMovimientos(movs);
+  autoSaveNow();
+  _rvCerrar('lrRecepCorrOv');
+  showToast('✅ Recepción corregida — se ajustó el stock');
+  if(typeof renderRecepMercSelector === 'function' && document.getElementById('recepMercContent') && !rmProv()) renderRecepMercSelector();
 }
 
 // ── CARTELITOS DE GÓNDOLA ──────────────────────────────────────────────────
@@ -33934,7 +34186,7 @@ function guardarRecepNuevo() {
   var volverARecep = window._rmCrearDesdeRecep && _rmProvActual !== null;
   closeRecepProdModal();
   renderRecepCatalogo();
-  if(volverARecep) agregarNuevoARecep(nombre);
+  if(volverARecep){ window.__rvNuevos = window.__rvNuevos || {}; window.__rvNuevos[nombre] = true; agregarNuevoARecep(nombre); }
 }
 
 // ── Registrar ingreso de mercadería ────────────────────────────────────────
