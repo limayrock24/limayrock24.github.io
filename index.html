@@ -41230,8 +41230,9 @@ function trSumarStock(items, signo){
     it.stock = inv[it.n].stock;
   });
   window.__lrStockInvCache = inv;
-  guardarOperacionProtegida('StockInv', getStockInv, 'Traspaso ('+items.length+')');
+  var p = guardarOperacionProtegida('StockInv', getStockInv, 'Traspaso ('+items.length+')');
   if(typeof renderInventario === 'function') try{ renderInventario(); }catch(e){}
+  return p;
 }
 
 // Escucha en vivo los traspasos sin terminar (de los dos lados).
@@ -41363,13 +41364,41 @@ function enviarTraspaso(){
   for(var i = 0; i < _trLista.length; i++){
     var c = parseInt(_trLista[i].cant);
     if(!c || c <= 0){ showToast('Cargá las unidades de '+_trLista[i].n, true); return; }
-    var hay = inv[_trLista[i].n] ? Number(inv[_trLista[i].n].stock)||0 : 0;
-    if(c > hay && !confirm('⚠ '+_trLista[i].n+': vas a enviar '+c+' y el sistema dice que acá hay '+hay+'.\n\n¿Lo enviás igual?')) return;
   }
+  // Revisión antes de enviar: no sale nada hasta tocar "Está bien, enviar".
   var otro = trNombreLocal(trOtroLocal());
-  var resumen = _trLista.map(function(it){ return '• '+it.n+': '+parseInt(it.cant)+' u.'; }).join('\n');
-  if(!confirm('¿Enviar a '+otro+'?\n\n'+resumen)) return;
+  var totU = 0, hayFalta = false;
+  var filas = _trLista.map(function(it){
+    var c = parseInt(it.cant); totU += c;
+    var hay = inv[it.n] ? Number(inv[it.n].stock)||0 : 0;
+    var falta = c > hay; if(falta) hayFalta = true;
+    return '<div style="display:grid;grid-template-columns:1fr 70px 110px;gap:6px;align-items:center;padding:8px 4px;border-top:1px solid var(--border);font-size:.82rem">'+
+      '<span style="color:var(--white);min-width:0">'+_rvEsc(it.n)+(falta?'<div style="font-size:.68rem;color:var(--red)">⚠ Acá el sistema dice que hay '+hay+'</div>':'')+'</span>'+
+      '<span style="text-align:right;color:#38bdf8;font-family:Oswald,sans-serif;font-size:.95rem">'+c+' u.</span>'+
+      '<span style="text-align:right;color:var(--gray);font-size:.74rem">'+hay+' → <b style="color:var(--white)">'+Math.max(0, hay - c)+'</b></span>'+
+    '</div>';
+  }).join('');
   var notaEl = document.getElementById('trNota');
+  var nota = notaEl ? notaEl.value.trim() : '';
+  var ov = _rvOverlay('lrTrRevOv');
+  ov.innerHTML =
+    '<div style="background:var(--surface);border-radius:10px;padding:18px;width:520px;max-width:96vw;margin:auto">'+
+      '<div style="font-family:Oswald,sans-serif;font-size:.85rem;letter-spacing:2px;color:#38bdf8;text-transform:uppercase">🚚 Revisá lo que sale a '+otro+'</div>'+
+      '<div style="font-size:.75rem;color:var(--gray);margin:4px 0 12px">Todavía NO se envió nada. Fijate renglón por renglón que coincida con lo que se carga.'+(nota?'<br>Nota: '+_rvEsc(nota):'')+'</div>'+
+      '<div style="display:grid;grid-template-columns:1fr 70px 110px;gap:6px;font-size:.6rem;color:var(--gray);text-transform:uppercase;letter-spacing:1px;font-family:Oswald,sans-serif;padding:0 4px 4px"><span>Producto</span><span style="text-align:right">Sale</span><span style="text-align:right">Stock acá</span></div>'+
+      filas+
+      '<div style="border-top:2px solid var(--border);margin-top:4px;padding:10px 4px;font-size:.82rem;color:var(--white)"><b>'+_trLista.length+'</b> producto'+(_trLista.length!==1?'s':'')+' · <b>'+totU+'</b> unidades</div>'+
+      (hayFalta ? '<div style="font-size:.72rem;color:var(--red);margin-bottom:6px">⚠ Hay productos con más unidades que las que figuran acá. Si es correcto, enviálo igual; el stock de acá queda en 0.</div>' : '')+
+      '<button type="button" id="trRevOk" style="width:100%;margin-top:6px;background:#38bdf8;color:#04121c;border:none;font-weight:700;'+_rvBtn+'">✓ Está bien, enviar a '+otro+'</button>'+
+      '<button type="button" id="trRevCorr" style="width:100%;margin-top:8px;background:none;border:1px solid var(--gold);color:var(--gold);'+_rvBtn+'">✏️ Corregir (vuelvo a la lista)</button>'+
+    '</div>';
+  document.getElementById('trRevCorr').onclick = function(){ _rvCerrar('lrTrRevOv'); };
+  document.getElementById('trRevOk').onclick = function(){ this.disabled = true; _trEnviarConfirmado(nota); };
+}
+function _trEnviarConfirmado(nota){
+  if(!_trLista.length){ _rvCerrar('lrTrRevOv'); return; }
+  var inv = getStockInv();
+  var otro = trNombreLocal(trOtroLocal());
   var items = _trLista.map(function(it){
     var p = PRODUCTS.find(function(x){ return x.name === it.n; });
     var prod = null; try{ prod = p ? JSON.parse(JSON.stringify(p)) : null; }catch(e){}
@@ -41381,16 +41410,93 @@ function enviarTraspaso(){
   var doc = {
     id: id, fecha: new Date().toISOString(), estado: 'enviado',
     desde: trMiLocal(), hacia: trOtroLocal(), enviadoPor: trResp(),
-    nota: notaEl ? notaEl.value.trim() : '', items: items
+    nota: nota || '', items: items
   };
-  trCol().doc(id).set(doc).catch(function(e){ showToast('⚠ No se pudo guardar el traspaso: '+(e && e.message || e), true); });
+  var pDoc = trCol().doc(id).set(doc).catch(function(e){ showToast('⚠ No se pudo guardar el traspaso: '+(e && e.message || e), true); });
   var mov = items.map(function(it){ return { n: it.n, cant: it.cant }; });
-  trSumarStock(mov, -1);
+  var pStock = trSumarStock(mov, -1);
   trAnotarMovimiento(mov, -1, 'A '+otro, 'Traspaso a '+otro+' · '+mov.length+' producto'+(mov.length===1?'':'s'));
   _trLista = [];
   autoSaveNow();
-  showToast('🚚 Traspaso enviado a '+otro+' — cuando llegue, lo confirman allá');
   renderRecepTraspaso();
+  _trComprobar({ titulo: 'Traspaso a '+otro, id: id, estado: 'enviado', doc: doc, mov: mov, signo: -1, promesas: [pDoc, pStock] });
+}
+// Después de enviar o recibir: se le pregunta a la nube si el traspaso quedó
+// registrado y cuánto stock quedó acá de cada producto.
+function _trComprobar(o){
+  var ov = _rvOverlay('lrTrRevOv');
+  ov.innerHTML =
+    '<div style="background:var(--surface);border-radius:10px;padding:18px;width:520px;max-width:96vw;margin:auto">'+
+      '<div style="font-family:Oswald,sans-serif;font-size:.85rem;letter-spacing:2px;color:#38bdf8;text-transform:uppercase">⏳ Subiendo y comprobando…</div>'+
+      '<div style="font-size:.75rem;color:var(--gray);margin-top:6px">'+_rvEsc(o.titulo)+' · no cierres esta pantalla, tarda unos segundos.</div>'+
+    '</div>';
+  var esperado = {};
+  o.mov.forEach(function(it){ esperado[it.n] = it.stock; });
+  var listo = function(){ _rvCerrar('lrTrRevOv'); if(typeof renderRecepTraspaso==='function') renderRecepTraspaso(); };
+  Promise.all((o.promesas||[]).map(function(p){ return Promise.resolve(p).catch(function(){}); })).then(function(){
+    var lDoc = trCol().doc(o.id).get({source:'server'});
+    var tiempo = new Promise(function(_, rej){ setTimeout(function(){ rej(new Error('tiempo')); }, 15000); });
+    return Promise.all([Promise.race([lDoc, tiempo]), _stockNubeDe(o.mov.map(function(it){ return it.n; }))]);
+  }).then(function(r){
+    var d = r[0], res = r[1];
+    var docOk = d.exists && d.data().estado === o.estado;
+    var malos = docOk ? 0 : 1;
+    var filas = res.map(function(x){
+      var esp = esperado[x.nombre];
+      var it = o.mov.find(function(m){ return m.n === x.nombre; }) || {};
+      var dif = (x.existe ? x.stock : 0) - esp;   // >0 hay de más, <0 hay de menos
+      // Al enviar, lo raro es que NO haya bajado (hay de más); al recibir, que NO haya subido (hay de menos).
+      var malo = !x.existe ? (o.signo > 0) : (o.signo < 0 ? dif > 0 : dif < 0);
+      if(malo) malos++;
+      var estado = (dif === 0 && x.existe) ? '✅' : (malo ? '⚠️' : 'ℹ️');
+      var color = (dif === 0 && x.existe) ? 'var(--green)' : (malo ? 'var(--red)' : 'var(--gold)');
+      var extra = (dif === 0 && x.existe) ? '' : (!x.existe ? 'No está en la nube' : (dif > 0 ? 'Hay '+dif+' más de lo esperado ('+esp+')' : 'Hay '+(-dif)+' menos de lo esperado ('+esp+')'));
+      var btn = malo ? '<button type="button" class="trAjFalta" data-n="'+_rvEsc(x.nombre)+'" data-d="'+(-dif)+'" data-b="'+(x.existe ? x.stock : 0)+'" style="margin-top:6px;background:none;border:1px solid var(--red);color:var(--red);border-radius:5px;padding:7px 10px;font-family:Oswald,sans-serif;font-size:.72rem;cursor:pointer">'+(o.signo < 0 ? '➖ Restar los '+dif+' que no bajaron' : '➕ Sumar los '+(-dif)+' que no subieron')+'</button>' : '';
+      return '<div style="padding:8px 4px;border-top:1px solid var(--border);font-size:.82rem">'+
+        '<div style="display:flex;justify-content:space-between;gap:8px"><span style="color:var(--white)">'+estado+' '+_rvEsc(x.nombre)+'</span>'+
+        '<span style="color:var(--gray);white-space:nowrap">'+(o.signo<0?'−':'+')+it.cant+' u. · stock acá en la nube: <b style="color:'+color+'">'+(x.existe ? x.stock : '—')+'</b></span></div>'+
+        (extra ? '<div style="font-size:.72rem;color:'+color+';margin-top:3px">'+extra+'</div>' : '')+btn+
+      '</div>';
+    }).join('');
+    var docFila = '<div style="padding:8px 4px;font-size:.82rem;color:'+(docOk?'var(--green)':'var(--red)')+'">'+
+      (docOk ? '✅ El traspaso quedó registrado'+(o.estado==='enviado' ? ': '+trNombreLocal(trOtroLocal())+' ya lo ve en "Por recibir".' : ' como recibido.')
+             : '⚠️ El traspaso NO quedó registrado en la nube'+(o.estado==='enviado' ? ': el otro local no lo va a ver.' : '.'))+
+      ((!docOk && o.estado==='enviado' && o.doc) ? '<br><button type="button" id="trReDoc" style="margin-top:6px;background:none;border:1px solid var(--red);color:var(--red);border-radius:5px;padding:7px 10px;font-family:Oswald,sans-serif;font-size:.72rem;cursor:pointer">🔁 Volver a registrarlo</button>' : '')+
+    '</div>';
+    ov.innerHTML =
+      '<div style="background:var(--surface);border-radius:10px;padding:18px;width:520px;max-width:96vw;margin:auto">'+
+        '<div style="font-family:Oswald,sans-serif;font-size:.85rem;letter-spacing:2px;color:'+(malos?'var(--red)':'var(--green)')+';text-transform:uppercase">'+(malos ? '⚠️ Hay algo que no coincide' : '✅ '+(o.estado==='enviado'?'Traspaso enviado':'Traspaso recibido')+' y comprobado')+'</div>'+
+        '<div style="font-size:.75rem;color:var(--gray);margin:4px 0 6px">'+_rvEsc(o.titulo)+' · esto es lo que quedó en la nube.'+(malos ? ' Si en este rato hubo ventas o ingresos de ese producto, la diferencia puede ser eso: fijate antes de ajustar.' : '')+'</div>'+
+        docFila+filas+
+        '<button type="button" id="trCompListo" style="width:100%;margin-top:12px;background:var(--green);color:var(--black);border:none;font-weight:700;'+_rvBtn+'">Listo</button>'+
+      '</div>';
+    document.getElementById('trCompListo').onclick = listo;
+    var bDoc = document.getElementById('trReDoc');
+    if(bDoc) bDoc.onclick = function(){
+      bDoc.disabled = true;
+      trCol().doc(o.id).set(o.doc).then(function(){ bDoc.textContent = '✅ Registrado'; showToast('✅ Traspaso registrado'); })
+        .catch(function(e){ bDoc.disabled = false; showToast('⚠ No se pudo: '+(e && e.message || e), true); });
+    };
+    Array.prototype.forEach.call(ov.querySelectorAll('.trAjFalta'), function(b){
+      b.onclick = function(){
+        var n = b.getAttribute('data-n'), dd = Number(b.getAttribute('data-d'))||0;
+        if(!dd) return;
+        if(!confirm('¿'+(dd>0?'Sumar':'Restar')+' '+Math.abs(dd)+' u. de '+n+' en el stock de acá?\n\nHacelo solo si no hubo ventas ni ingresos de ese producto en este rato.')) return;
+        b.disabled = true;
+        _sumarStockRecep(n, dd, 'Completa '+o.titulo+' (no se había aplicado)', null, Number(b.getAttribute('data-b'))||0);
+        b.textContent = '✅ Ajustado';
+      };
+    });
+  }).catch(function(){
+    ov.innerHTML =
+      '<div style="background:var(--surface);border-radius:10px;padding:18px;width:520px;max-width:96vw;margin:auto">'+
+        '<div style="font-family:Oswald,sans-serif;font-size:.85rem;letter-spacing:2px;color:var(--gold);text-transform:uppercase">💾 Guardado en este equipo</div>'+
+        '<div style="font-size:.78rem;color:var(--light);margin:8px 0">No se pudo comprobar con la nube (sin señal o muy lenta). Se sube solo cuando vuelva la señal.</div>'+
+        '<div style="font-size:.72rem;color:var(--gray)">Después fijate en <b>Últimos traspasos</b> que figure.</div>'+
+        '<button type="button" id="trCompListo" style="width:100%;margin-top:12px;background:var(--green);color:var(--black);border:none;font-weight:700;'+_rvBtn+'">Listo</button>'+
+      '</div>';
+    document.getElementById('trCompListo').onclick = listo;
+  });
 }
 function pintarTraspasosPendientes(){
   var el = document.getElementById('trPorRecibirCont');
@@ -41455,8 +41561,35 @@ function recibirTraspaso(id){
     recibidos.push({ n: it.n, cant: v });
     if(v !== it.cant) difs.push('• '+it.n+': enviaron '+it.cant+', llegaron '+v);
   }
-  var msg = difs.length ? '⚠ Llegó distinto a lo enviado:\n\n'+difs.join('\n')+'\n\nQueda anotada la diferencia para el dueño. ¿Confirmás?' : '¿Confirmás que llegó todo bien? ('+recibidos.length+' productos)';
-  if(!confirm(msg)) return;
+  // Revisión antes de confirmar: nada se suma hasta tocar "Está bien, confirmar".
+  var inv0 = getStockInv(), totE = 0, totR = 0;
+  var filasR = t.items.map(function(it, k){
+    var r = recibidos[k]; totE += it.cant; totR += r.cant;
+    var hay = inv0[it.n] ? Number(inv0[it.n].stock)||0 : 0;
+    var dist = r.cant !== it.cant;
+    return '<div style="display:grid;grid-template-columns:1fr 64px 64px 100px;gap:6px;align-items:center;padding:8px 4px;border-top:1px solid var(--border);font-size:.82rem">'+
+      '<span style="color:var(--white);min-width:0">'+_rvEsc(it.n)+(it.prod && !PRODUCTS.some(function(p){ return p.name === it.n; }) ? ' <span style="color:var(--green);font-size:.66rem;font-family:Oswald,sans-serif">✚ NUEVO ACÁ</span>' : '')+'</span>'+
+      '<span style="text-align:right;color:var(--gray)">'+it.cant+'</span>'+
+      '<span style="text-align:right;font-family:Oswald,sans-serif;font-size:.95rem;color:'+(dist?'var(--red)':'var(--green)')+'">'+r.cant+'</span>'+
+      '<span style="text-align:right;color:var(--gray);font-size:.74rem">'+hay+' → <b style="color:var(--white)">'+(hay + r.cant)+'</b></span>'+
+    '</div>';
+  }).join('');
+  var ovR = _rvOverlay('lrTrRevOv');
+  ovR.innerHTML =
+    '<div style="background:var(--surface);border-radius:10px;padding:18px;width:540px;max-width:96vw;margin:auto">'+
+      '<div style="font-family:Oswald,sans-serif;font-size:.85rem;letter-spacing:2px;color:#38bdf8;text-transform:uppercase">📥 Revisá lo que llegó de '+trNombreLocal(t.desde)+'</div>'+
+      '<div style="font-size:.75rem;color:var(--gray);margin:4px 0 12px">Todavía NO se sumó nada al stock. Fijate que lo contado coincida con la mercadería.</div>'+
+      '<div style="display:grid;grid-template-columns:1fr 64px 64px 100px;gap:6px;font-size:.6rem;color:var(--gray);text-transform:uppercase;letter-spacing:1px;font-family:Oswald,sans-serif;padding:0 4px 4px"><span>Producto</span><span style="text-align:right">Enviaron</span><span style="text-align:right">Llegaron</span><span style="text-align:right">Stock acá</span></div>'+
+      filasR+
+      '<div style="border-top:2px solid var(--border);margin-top:4px;padding:10px 4px;font-size:.82rem;color:var(--white)"><b>'+t.items.length+'</b> producto'+(t.items.length!==1?'s':'')+' · enviaron <b>'+totE+'</b> u. · llegaron <b>'+totR+'</b> u.</div>'+
+      (difs.length ? '<div style="font-size:.74rem;color:var(--red);margin-bottom:6px">⚠ Llegó distinto a lo enviado. La diferencia queda anotada para el dueño.</div>' : '')+
+      '<button type="button" id="trRevOk" style="width:100%;margin-top:6px;background:var(--green);color:#04170b;border:none;font-weight:700;'+_rvBtn+'">✓ Está bien, confirmar lo que llegó</button>'+
+      '<button type="button" id="trRevCorr" style="width:100%;margin-top:8px;background:none;border:1px solid var(--gold);color:var(--gold);'+_rvBtn+'">✏️ Corregir (vuelvo a contar)</button>'+
+    '</div>';
+  document.getElementById('trRevCorr').onclick = function(){ _rvCerrar('lrTrRevOv'); };
+  document.getElementById('trRevOk').onclick = function(){ this.disabled = true; _trRecibirConfirmado(id, t, recibidos, difs); };
+}
+function _trRecibirConfirmado(id, t, recibidos, difs){
   trCambiarEstado(id, 'recibido', {
     recibidoPor: trResp(), recibidoEn: new Date().toISOString(),
     recibidos: recibidos, conDiferencia: difs.length > 0
@@ -41472,12 +41605,13 @@ function recibirTraspaso(id){
     }
     var mov = recibidos.filter(function(r){ return r.cant > 0; });
     var de = trNombreLocal(t.desde);
-    trSumarStock(mov, 1);
+    var pStock = trSumarStock(mov, 1);
     trAnotarMovimiento(mov, 1, 'De '+de, 'Traspaso de '+de+' · '+mov.length+' producto'+(mov.length===1?'':'s'));
     autoSaveNow();
-    showToast(difs.length ? '✅ Recibido (con diferencia anotada)' : '✅ Traspaso recibido — stock actualizado');
     renderRecepTraspaso();
+    _trComprobar({ titulo: 'Traspaso de '+de+(difs.length?' (con diferencia anotada)':''), id: id, estado: 'recibido', mov: mov, signo: 1, promesas: [pStock] });
   }).catch(function(e){
+    _rvCerrar('lrTrRevOv');
     var m = (e && e.message) || String(e);
     showToast(/offline|unavailable|network/i.test(m) ? '⚠ Sin internet: confirmalo cuando vuelva la conexión' : '⚠ '+m, true);
   });
