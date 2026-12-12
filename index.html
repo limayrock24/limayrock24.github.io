@@ -41306,16 +41306,43 @@ function plStockOtro(n){ var x = _plOtro.inv[n]; return x ? Math.max(0, Number(x
 function plStockAca(n){ var inv = getStockInv(); return inv[n] ? Number(inv[n].stock)||0 : 0; }
 
 // Trae catálogo y stock del otro local (para buscar y ver cuánto hay allá).
+// Siempre de la nube (source:'server'): si no se puede, avisa en vez de usar
+// lo poco que haya quedado guardado en este equipo (eso hacía que un producto
+// que sí existe allá apareciera como "no se encontró").
+// Se reusa por 10 minutos; con "Actualizar" se vuelve a traer.
 function plCargarOtro(forzar){
-  if(_plOtro.cargando) return Promise.resolve();
-  if(!forzar && Date.now() - _plOtro.ts < 60000) return Promise.resolve();
-  _plOtro.cargando = true;
-  return Promise.all([plOtroCol('productos').get(), plOtroCol('inventario').get()]).then(function(r){
+  if(_plOtro.cargando) return _plOtro.promesa || Promise.resolve();
+  if(!forzar && _plOtro.ts && Date.now() - _plOtro.ts < 600000) return Promise.resolve();
+  _plOtro.cargando = true; _plOtro.error = '';
+  plPintarInfoOtro();
+  var lect = Promise.all([plOtroCol('productos').get({source:'server'}), plOtroCol('inventario').get({source:'server'})]);
+  var tiempo = new Promise(function(_, rej){ setTimeout(function(){ rej(new Error('La nube no respondió a tiempo')); }, 30000); });
+  _plOtro.promesa = Promise.race([lect, tiempo]).then(function(r){
     var prods = [], inv = {};
     r[0].forEach(function(d){ var x = d.data(); if(x && x.name) prods.push(x); });
     r[1].forEach(function(d){ var x = d.data(); if(x && x.nombre != null) inv[x.nombre] = { stock: x.stock }; });
-    _plOtro = { prods: prods, inv: inv, ts: Date.now(), cargando: false };
-  }).catch(function(e){ _plOtro.cargando = false; console.warn('pedidos: stock del otro local', e); });
+    _plOtro.prods = prods; _plOtro.inv = inv; _plOtro.ts = Date.now();
+  }).catch(function(e){
+    console.warn('pedidos: catálogo del otro local', e);
+    _plOtro.error = /offline|unavailable|network/i.test((e && e.message) || '') ? 'sin señal' : ((e && e.message) || 'error');
+  }).then(function(){
+    _plOtro.cargando = false;
+    plPintarInfoOtro();
+    plBuscarProducto();
+  });
+  return _plOtro.promesa;
+}
+function plPintarInfoOtro(){
+  var el = document.getElementById('plInfoOtro');
+  if(!el) return;
+  var otro = trNombreLocal(trOtroLocal());
+  var btn = ' <button type="button" onclick="plCargarOtro(true)" style="margin-left:6px;background:none;border:1px solid var(--border);color:var(--gray);border-radius:4px;padding:3px 8px;font-size:.68rem;cursor:pointer">🔄 Actualizar</button>';
+  if(_plOtro.cargando){ el.innerHTML = '⏳ Trayendo el catálogo y el stock de '+otro+'…'; return; }
+  if(_plOtro.error && !_plOtro.ts){ el.innerHTML = '<span style="color:var(--red)">⚠ No se pudo traer el catálogo de '+otro+' ('+escBaja(_plOtro.error)+').</span>'+btn; return; }
+  if(!_plOtro.ts){ el.innerHTML = ''; return; }
+  var h = new Date(_plOtro.ts).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'});
+  el.innerHTML = 'Catálogo de '+otro+': <b style="color:var(--white)">'+_plOtro.prods.length+'</b> productos · actualizado '+h+
+    (_plOtro.error ? ' · <span style="color:var(--red)">no se pudo actualizar ('+escBaja(_plOtro.error)+')</span>' : '')+btn;
 }
 
 function renderRecepPedLoc(){
@@ -41328,6 +41355,7 @@ function renderRecepPedLoc(){
     '<div style="font-family:Oswald,sans-serif;font-size:.72rem;letter-spacing:2px;color:#a78bfa;margin:6px 0 8px;text-transform:uppercase">📝 Pedir mercadería a '+otro+'</div>'+
     '<div style="font-size:.78rem;color:var(--gray);margin-bottom:10px">Buscá el producto: ves cuánto hay allá y acá. No se puede pedir más de lo que hay allá. El stock no cambia hasta que '+otro+' lo prepara.</div>'+
     '<input type="text" id="plBuscar" placeholder="🔍 Buscar producto o escanear código..." autocomplete="off" oninput="plBuscarProducto()" onkeydown="if(event.key===\'Enter\'){event.preventDefault();plElegirPrimero();}" style="width:100%;box-sizing:border-box;background:var(--card);border:1.5px solid var(--border);color:var(--white);border-radius:6px;padding:11px 12px;font-size:.9rem;outline:none">'+
+    '<div id="plInfoOtro" style="font-size:.68rem;color:var(--gray);margin-top:5px"></div>'+
     '<div id="plResultados" style="margin-top:6px"></div>'+
     '<div id="plListaCont" style="margin-top:12px"></div>'+
     '<div id="plPendCont"></div>'+
@@ -41336,18 +41364,19 @@ function renderRecepPedLoc(){
   plPintarLista();
   plPintarVivos();
   plPintarHistorial();
-  plCargarOtro(true).then(function(){ plBuscarProducto(); plPintarLista(); });
+  plPintarInfoOtro();
+  plCargarOtro(false).then(function(){ plBuscarProducto(); plPintarLista(); });
 }
 function plBuscarProducto(){
   var inp = document.getElementById('plBuscar'), res = document.getElementById('plResultados');
   if(!inp || !res) return;
   var t = normalizarNombreProd(inp.value);
   if(!t){ res.innerHTML = ''; return; }
-  if(!_plOtro.ts){ res.innerHTML = '<div style="font-size:.75rem;color:var(--gray);padding:8px 2px">Cargando el stock de '+trNombreLocal(trOtroLocal())+'…</div>'; return; }
+  if(!_plOtro.ts){ res.innerHTML = '<div style="font-size:.75rem;color:var(--gray);padding:8px 2px">'+(_plOtro.cargando ? 'Cargando el catálogo de '+trNombreLocal(trOtroLocal())+'…' : 'Todavía no se pudo traer el catálogo de '+trNombreLocal(trOtroLocal())+'. Tocá 🔄 Actualizar.')+'</div>'; return; }
   var cod = inp.value.trim();
   var exactos = _plOtro.prods.filter(function(p){ return p.codigo && p.codigo === cod; });
   var lista = exactos.length ? exactos : _plOtro.prods.filter(function(p){ return normalizarNombreProd(p.name).indexOf(t) !== -1; }).slice(0, 8);
-  if(!lista.length){ res.innerHTML = '<div style="font-size:.75rem;color:var(--gray);padding:8px 2px">No se encontró ese producto en '+trNombreLocal(trOtroLocal())+'.</div>'; return; }
+  if(!lista.length){ res.innerHTML = '<div style="font-size:.75rem;color:var(--gray);padding:8px 2px">No se encontró "'+escBaja(inp.value.trim())+'" en el catálogo de '+trNombreLocal(trOtroLocal())+' ('+_plOtro.prods.length+' productos). Probá con otra palabra o tocá 🔄 Actualizar.</div>'; return; }
   res.innerHTML = lista.map(function(p){
     var alla = plStockOtro(p.name), aca = plStockAca(p.name);
     var nEsc = p.name.replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;');
