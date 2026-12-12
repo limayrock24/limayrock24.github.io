@@ -200,7 +200,7 @@ if(window.__lrSucursal === 2){
     (function(){
       // Los empleados son una sola lista para los dos locales (cada uno dice
       // en qué local trabaja); sus turnos, horas y cierres van en cada local.
-      var COMUNES = ['empleados', 'asistenciaCelus', 'fcmTokens', 'dispositivos', 'avisosDelivery', 'seguimiento', 'opiniones', 'repartidoresPub', 'intentosPin', 'traspasos'];
+      var COMUNES = ['empleados', 'asistenciaCelus', 'fcmTokens', 'dispositivos', 'avisosDelivery', 'seguimiento', 'opiniones', 'repartidoresPub', 'intentosPin', 'traspasos', 'pedidosLocal'];
       var FP = firebase.firestore.Firestore.prototype;
       var map = function(p){ p = String(p); var seg = p.split('/')[0]; return (COMUNES.indexOf(seg) >= 0 || seg.indexOf('l2_') === 0) ? p : 'l2_' + p; };
       var oc = FP.collection, od = FP.doc;
@@ -7270,6 +7270,7 @@ body.night-on{background:#080005}
     <div class="recep-tab-btn" id="rt-pedidos" onclick="selRecepTab('pedidos')">🛒 Pedidos</div>
     <div class="recep-tab-btn" id="rt-bajas" onclick="selRecepTab('bajas')">🗑 Bajas</div>
     <div class="recep-tab-btn" id="rt-traspaso" onclick="selRecepTab('traspaso')">🔁 Traspaso</div>
+    <div class="recep-tab-btn" id="rt-pedloc" onclick="selRecepTab('pedloc')">📝 Pedido a local</div>
   </div>
   <div class="recep-body">
     <!-- Sub-pane: Recepción de mercadería -->
@@ -7308,6 +7309,10 @@ body.night-on{background:#080005}
     <!-- Sub-pane: Traspasos entre locales -->
     <div class="recep-pane" id="recepPaneTraspaso">
       <div id="recepTraspasoContent"></div>
+    </div>
+    <!-- Sub-pane: Pedidos entre locales -->
+    <div class="recep-pane" id="recepPanePedloc">
+      <div id="recepPedLocContent"></div>
     </div>
     <!-- Sub-pane: Egresos -->
     <div class="recep-pane" id="recepPaneEgresos">
@@ -32593,7 +32598,7 @@ function recepPuedePedidos() {
 function aplicarPermisosRecep() {
   if(_recepEmp && currentEmp && _recepEmp.nombre === currentEmp.nombre) _recepEmp = currentEmp;
   var rec = recepPuedeRecepcion(), ped = recepPuedePedidos();
-  ['egresos','merc','precios','bajas','traspaso'].forEach(function(t){ var b = document.getElementById('rt-'+t); if(b) b.style.display = rec ? '' : 'none'; });
+  ['egresos','merc','precios','bajas','traspaso','pedloc'].forEach(function(t){ var b = document.getElementById('rt-'+t); if(b) b.style.display = rec ? '' : 'none'; });
   var bp = document.getElementById('rt-pedidos'); if(bp) bp.style.display = ped ? '' : 'none';
   var activa = document.querySelector('.recep-tab-btn.active');
   if(activa && activa.style.display === 'none' && document.getElementById('recepScreen').classList.contains('open')){
@@ -32898,8 +32903,8 @@ function descartarBorradorRecep() {
 }
 
 function selRecepTab(tab) {
-  var paneMap = {merc:'Merc', precios:'Precios', egresos:'Egresos', pedidos:'Pedidos', bajas:'Bajas', traspaso:'Traspaso'};
-  ['merc','precios','egresos','pedidos','bajas','traspaso'].forEach(function(t){
+  var paneMap = {merc:'Merc', precios:'Precios', egresos:'Egresos', pedidos:'Pedidos', bajas:'Bajas', traspaso:'Traspaso', pedloc:'Pedloc'};
+  ['merc','precios','egresos','pedidos','bajas','traspaso','pedloc'].forEach(function(t){
     var btn = document.getElementById('rt-'+t);
     var pane= document.getElementById('recepPane'+paneMap[t]);
     if(btn) btn.classList.toggle('active', t===tab);
@@ -32913,6 +32918,7 @@ function selRecepTab(tab) {
   if(tab==='pedidos') renderRecepPedidos();
   if(tab==='bajas') renderRecepBajas();
   if(tab==='traspaso') renderRecepTraspaso();
+  if(tab==='pedloc') renderRecepPedLoc();
   if(tab==='egresos') initRecepEgresos();
 }
 
@@ -37686,7 +37692,7 @@ function recepPinPress(d) {
           ((currentEmp.rol==='admin' || currentEmp.accesoRecepcion) ? (currentEmp.accesoPedidos ? 'Recepción y Pedidos' : 'Acceso Recepción') : 'Armar pedidos');
         document.getElementById('recepScreen').classList.add('open');
         aplicarPermisosRecep();
-        selRecepTab(recepPuedeRecepcion() ? (_trAbrirAlEntrar ? 'traspaso' : 'egresos') : 'pedidos');
+        selRecepTab(recepPuedeRecepcion() ? (_trAbrirAlEntrar ? (_trAbrirAlEntrar === 'pedloc' ? 'pedloc' : 'traspaso') : 'egresos') : 'pedidos');
         _trAbrirAlEntrar = false;
         _recepPinBuf='';
       } else {
@@ -41246,6 +41252,477 @@ function trSumarStock(items, signo){
   }, 1000);
 })();
 
+// ── PEDIDOS ENTRE LOCALES ──────────────────────────────────────────────────
+// Un local le pide mercadería al otro:
+//   1) El que pide ve el stock de los dos locales y no puede pedir más de lo
+//      que hay allá (se vuelve a mirar en la nube al enviar).
+//   2) El otro local lo ve en "Por preparar", pone lo que manda (no más de lo
+//      pedido ni de lo que tiene) y toca "Listo para retirar": recién ahí baja
+//      su stock (la mercadería sale del local).
+//   3) Al que pidió le aparece "En camino". Cuenta lo que llegó, lo revisa y
+//      recién ahí se suma a su stock. Si llegó distinto, queda anotado.
+// Estados: pedido → preparado → recibido (o cancelado / rechazado / anulado).
+var _plLista = [];            // lo que se está armando para pedir
+var _plVivos = [];            // pedidos sin terminar (de los dos lados), en vivo
+var _plOtro = { prods: [], inv: {}, ts: 0, cargando: false };
+function plCol(){ return window.__lrDB.collection('pedidosLocal'); }
+function plOtroCol(nombre){
+  // Colecciones del OTRO local: Limay 2 lee las de Limay 1 sin prefijo; Limay 1 lee las "l2_".
+  return trMiLocal() === 2 ? window.__lrColOriginal(window.__lrDB, nombre) : window.__lrDB.collection('l2_' + nombre);
+}
+function plPorPreparar(){ return _plVivos.filter(function(p){ return p.hacia === trMiLocal() && p.estado === 'pedido'; }); }
+function plEnCamino(){ return _plVivos.filter(function(p){ return p.desde === trMiLocal() && p.estado === 'preparado'; }); }
+function plMisPedidos(){ return _plVivos.filter(function(p){ return p.desde === trMiLocal() && p.estado === 'pedido'; }); }
+function plMisEnvios(){ return _plVivos.filter(function(p){ return p.hacia === trMiLocal() && p.estado === 'preparado'; }); }
+function plCambiarEstado(id, de, a, extra){
+  var ref = plCol().doc(id);
+  return window.__lrDB.runTransaction(function(tx){
+    return tx.get(ref).then(function(d){
+      if(!d.exists) throw new Error('El pedido ya no existe');
+      var p = d.data();
+      if(p.estado !== de){
+        var txt = { preparado: 'Ya lo prepararon', recibido: 'Ya fue recibido', cancelado: 'Lo cancelaron', rechazado: 'Lo rechazaron', anulado: 'Lo anularon', pedido: 'Todavía no lo prepararon' };
+        throw new Error(txt[p.estado] || ('Está '+p.estado));
+      }
+      tx.update(ref, Object.assign({ estado: a }, extra));
+      return p;
+    });
+  });
+}
+function plErr(e, que){
+  var m = (e && e.message) || String(e);
+  showToast(/offline|unavailable|network/i.test(m) ? '⚠ Sin internet: '+que+' cuando vuelva la conexión' : '⚠ '+m, true);
+}
+function plStockOtro(n){ var x = _plOtro.inv[n]; return x ? Math.max(0, Number(x.stock)||0) : 0; }
+function plStockAca(n){ var inv = getStockInv(); return inv[n] ? Number(inv[n].stock)||0 : 0; }
+
+// Trae catálogo y stock del otro local (para buscar y ver cuánto hay allá).
+function plCargarOtro(forzar){
+  if(_plOtro.cargando) return Promise.resolve();
+  if(!forzar && Date.now() - _plOtro.ts < 60000) return Promise.resolve();
+  _plOtro.cargando = true;
+  return Promise.all([plOtroCol('productos').get(), plOtroCol('inventario').get()]).then(function(r){
+    var prods = [], inv = {};
+    r[0].forEach(function(d){ var x = d.data(); if(x && x.name) prods.push(x); });
+    r[1].forEach(function(d){ var x = d.data(); if(x && x.nombre != null) inv[x.nombre] = { stock: x.stock }; });
+    _plOtro = { prods: prods, inv: inv, ts: Date.now(), cargando: false };
+  }).catch(function(e){ _plOtro.cargando = false; console.warn('pedidos: stock del otro local', e); });
+}
+
+function renderRecepPedLoc(){
+  var el = document.getElementById('recepPedLocContent');
+  if(!el) return;
+  var otro = trNombreLocal(trOtroLocal());
+  el.innerHTML =
+    '<div id="plPorPrepararCont"></div>'+
+    '<div id="plEnCaminoCont"></div>'+
+    '<div style="font-family:Oswald,sans-serif;font-size:.72rem;letter-spacing:2px;color:#a78bfa;margin:6px 0 8px;text-transform:uppercase">📝 Pedir mercadería a '+otro+'</div>'+
+    '<div style="font-size:.78rem;color:var(--gray);margin-bottom:10px">Buscá el producto: ves cuánto hay allá y acá. No se puede pedir más de lo que hay allá. El stock no cambia hasta que '+otro+' lo prepara.</div>'+
+    '<input type="text" id="plBuscar" placeholder="🔍 Buscar producto o escanear código..." autocomplete="off" oninput="plBuscarProducto()" onkeydown="if(event.key===\'Enter\'){event.preventDefault();plElegirPrimero();}" style="width:100%;box-sizing:border-box;background:var(--card);border:1.5px solid var(--border);color:var(--white);border-radius:6px;padding:11px 12px;font-size:.9rem;outline:none">'+
+    '<div id="plResultados" style="margin-top:6px"></div>'+
+    '<div id="plListaCont" style="margin-top:12px"></div>'+
+    '<div id="plPendCont"></div>'+
+    '<div style="font-family:Oswald,sans-serif;font-size:.68rem;letter-spacing:2px;color:var(--gold);margin:18px 0 8px;text-transform:uppercase">Últimos pedidos</div>'+
+    '<div id="plHistorialCont"><div style="font-size:.75rem;color:var(--gray)">Cargando…</div></div>';
+  plPintarLista();
+  plPintarVivos();
+  plPintarHistorial();
+  plCargarOtro(true).then(function(){ plBuscarProducto(); plPintarLista(); });
+}
+function plBuscarProducto(){
+  var inp = document.getElementById('plBuscar'), res = document.getElementById('plResultados');
+  if(!inp || !res) return;
+  var t = normalizarNombreProd(inp.value);
+  if(!t){ res.innerHTML = ''; return; }
+  if(!_plOtro.ts){ res.innerHTML = '<div style="font-size:.75rem;color:var(--gray);padding:8px 2px">Cargando el stock de '+trNombreLocal(trOtroLocal())+'…</div>'; return; }
+  var cod = inp.value.trim();
+  var exactos = _plOtro.prods.filter(function(p){ return p.codigo && p.codigo === cod; });
+  var lista = exactos.length ? exactos : _plOtro.prods.filter(function(p){ return normalizarNombreProd(p.name).indexOf(t) !== -1; }).slice(0, 8);
+  if(!lista.length){ res.innerHTML = '<div style="font-size:.75rem;color:var(--gray);padding:8px 2px">No se encontró ese producto en '+trNombreLocal(trOtroLocal())+'.</div>'; return; }
+  res.innerHTML = lista.map(function(p){
+    var alla = plStockOtro(p.name), aca = plStockAca(p.name);
+    var nEsc = p.name.replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;');
+    return '<div '+(alla > 0 ? 'onclick="plAgregar(\''+nEsc+'\')" ' : '')+'style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--card);border:1px solid var(--border);border-radius:5px;padding:10px 12px;margin-bottom:4px;'+(alla > 0 ? 'cursor:pointer' : 'opacity:.5')+'">'+
+      '<span style="font-size:.85rem;color:var(--white)">'+escBaja(p.name)+'</span>'+
+      '<span style="font-size:.72rem;color:var(--gray);white-space:nowrap">Allá: <b style="color:var(--white)">'+alla+'</b> · Acá: '+aca+(alla > 0 ? ' · <span style="color:#a78bfa;font-weight:700">+ Pedir</span>' : ' · sin stock allá')+'</span>'+
+    '</div>';
+  }).join('');
+}
+function plElegirPrimero(){
+  var inp = document.getElementById('plBuscar');
+  if(!inp || !inp.value.trim()) return;
+  var cod = inp.value.trim();
+  var p = _plOtro.prods.find(function(x){ return x.codigo && x.codigo === cod; });
+  if(!p){
+    var t = normalizarNombreProd(cod);
+    var l = _plOtro.prods.filter(function(x){ return normalizarNombreProd(x.name).indexOf(t) !== -1; });
+    if(l.length === 1) p = l[0];
+  }
+  if(p && plStockOtro(p.name) > 0) plAgregar(p.name);
+}
+function plAgregar(nombre){
+  var alla = plStockOtro(nombre);
+  var ya = _plLista.find(function(x){ return x.n === nombre; });
+  if(ya){
+    if((parseInt(ya.cant)||0) + 1 > alla){ showToast('Allá hay '+alla+' — no se puede pedir más', true); }
+    else ya.cant = (parseInt(ya.cant)||0) + 1;
+  } else if(alla > 0) _plLista.push({ n: nombre, cant: 1 });
+  var inp = document.getElementById('plBuscar'); if(inp){ inp.value = ''; inp.focus(); }
+  var res = document.getElementById('plResultados'); if(res) res.innerHTML = '';
+  plPintarLista();
+}
+function plCambiarCant(i, inp){
+  if(!_plLista[i]) return;
+  var alla = plStockOtro(_plLista[i].n);
+  var v = parseInt(inp.value);
+  if(v > alla){ v = alla; inp.value = alla; showToast('Allá hay '+alla+' — no se puede pedir más', true); }
+  _plLista[i].cant = isNaN(v) ? '' : v;
+}
+function plQuitar(i){ _plLista.splice(i, 1); plPintarLista(); }
+function plPintarLista(){
+  var el = document.getElementById('plListaCont');
+  if(!el) return;
+  if(!_plLista.length){ el.innerHTML = ''; return; }
+  el.innerHTML = _plLista.map(function(it, i){
+    var alla = plStockOtro(it.n);
+    return '<div style="display:flex;align-items:center;gap:8px;background:var(--card);border:1px solid rgba(167,139,250,.5);border-radius:6px;padding:9px 10px;margin-bottom:6px">'+
+      '<div style="flex:1;min-width:0"><div style="font-size:.85rem;color:var(--white)">'+escBaja(it.n)+'</div><div style="font-size:.68rem;color:var(--gray)">Allá: '+alla+' · Acá: '+plStockAca(it.n)+'</div></div>'+
+      '<input type="number" min="1" max="'+alla+'" inputmode="numeric" value="'+escBaja(it.cant)+'" oninput="plCambiarCant('+i+',this)" style="width:70px;background:#111;border:1.5px solid var(--border);color:var(--white);border-radius:4px;padding:8px;font-size:.9rem;text-align:center">'+
+      '<span style="font-size:.72rem;color:var(--gray)">u.</span>'+
+      '<button type="button" onclick="plQuitar('+i+')" style="background:none;border:none;color:var(--gray);font-size:1rem;cursor:pointer">✕</button>'+
+    '</div>';
+  }).join('')+
+  '<input type="text" id="plNota" placeholder="Nota opcional — ej: lo paso a buscar a la tarde" style="width:100%;box-sizing:border-box;background:#111;border:1.5px solid var(--border);color:var(--white);border-radius:4px;padding:9px;font-size:.8rem;margin:4px 0 8px">'+
+  '<button type="button" id="plBtnPedir" onclick="plEnviarPedido()" style="width:100%;background:#a78bfa;color:#120a24;border:none;border-radius:6px;padding:13px;font-family:Oswald,sans-serif;font-size:.9rem;letter-spacing:1px;font-weight:700;cursor:pointer">📝 Pedir '+(_plLista.length===1?'1 producto':_plLista.length+' productos')+' a '+trNombreLocal(trOtroLocal())+'</button>';
+}
+function plEnviarPedido(){
+  if(!_plLista.length) return;
+  for(var i = 0; i < _plLista.length; i++){
+    var c = parseInt(_plLista[i].cant);
+    if(!c || c <= 0){ showToast('Cargá las unidades de '+_plLista[i].n, true); return; }
+  }
+  var btn = document.getElementById('plBtnPedir'); if(btn){ btn.disabled = true; btn.textContent = '⏳ Revisando el stock de allá…'; }
+  var otro = trNombreLocal(trOtroLocal());
+  // Se vuelve a mirar el stock de allá en la nube justo antes de pedir.
+  // Con tiempo límite: sin señal avisa en vez de quedar esperando.
+  var lect = Promise.all(_plLista.map(function(it){
+    return plOtroCol('inventario').doc(window.__lrIdSeguro(it.n)).get({source:'server'}).then(function(d){
+      return d.exists ? Math.max(0, Number((d.data()||{}).stock)||0) : 0;
+    });
+  }));
+  var tiempo = new Promise(function(_, rej){ setTimeout(function(){ rej(new Error('unavailable')); }, 15000); });
+  Promise.race([lect, tiempo]).then(function(stocks){
+    if(btn){ btn.disabled = false; }
+    var pasados = [];
+    _plLista.forEach(function(it, k){
+      _plOtro.inv[it.n] = { stock: stocks[k] };
+      if(parseInt(it.cant) > stocks[k]) pasados.push('• '+it.n+': pediste '+it.cant+', allá hay '+stocks[k]);
+    });
+    if(pasados.length){ plPintarLista(); alert('No se puede pedir más de lo que hay en '+otro+':\n\n'+pasados.join('\n')+'\n\nCorregí las cantidades.'); return; }
+    var resumen = _plLista.map(function(it){ return '• '+it.n+': '+parseInt(it.cant)+' u.'; }).join('\n');
+    if(!confirm('¿Pedir a '+otro+'?\n\n'+resumen)) { plPintarLista(); return; }
+    var notaEl = document.getElementById('plNota');
+    var id = 'pl' + Date.now() + Math.random().toString(36).slice(2,6);
+    var doc = { id: id, fecha: new Date().toISOString(), estado: 'pedido', desde: trMiLocal(), hacia: trOtroLocal(),
+      pedidoPor: trResp(), nota: notaEl ? notaEl.value.trim() : '',
+      items: _plLista.map(function(it){ return { n: it.n, cant: parseInt(it.cant) }; }) };
+    plCol().doc(id).set(doc).then(function(){
+      showToast('📝 Pedido enviado a '+otro+' — te avisa cuando lo prepare');
+    }).catch(function(e){ plErr(e, 'volvé a pedir'); });
+    _plLista = [];
+    renderRecepPedLoc();
+  }).catch(function(e){
+    plPintarLista();
+    plErr(e, 'pedilo (no se pudo revisar el stock de allá)');
+  });
+}
+
+function plPintarVivos(){
+  var otro = trNombreLocal(trOtroLocal());
+  var card = function(color){ return 'background:rgba('+color+',.08);border:1.5px solid rgba('+color+',.7);border-radius:8px;padding:12px;margin-bottom:14px'; };
+  var tit = function(color, txt){ return '<div style="font-family:Oswald,sans-serif;font-size:.72rem;letter-spacing:2px;color:'+color+';margin-bottom:8px;text-transform:uppercase">'+txt+'</div>'; };
+  var a = document.getElementById('plPorPrepararCont');
+  if(a){
+    var pp = plPorPreparar();
+    a.innerHTML = !pp.length ? '' : tit('#a78bfa', '📝 Pedidos por preparar') + pp.map(function(p){
+      return '<div style="'+card('167,139,250')+'">'+
+        '<div style="font-size:.85rem;color:var(--white);font-weight:700">Pide '+trNombreLocal(p.desde)+' · '+trFechaCorta(p.fecha)+'</div>'+
+        '<div style="font-size:.72rem;color:var(--gray);margin-bottom:8px">Lo pidió '+escBaja(p.pedidoPor||'—')+(p.nota?' · '+escBaja(p.nota):'')+'</div>'+
+        '<div style="font-size:.7rem;color:var(--light);margin-bottom:6px">Prepará la mercadería y poné cuánto mandás (no más de lo pedido ni de lo que hay acá):</div>'+
+        (p.items||[]).map(function(it, k){
+          var aca = Math.max(0, plStockAca(it.n));
+          return '<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid rgba(255,255,255,.06)">'+
+            '<span style="flex:1;font-size:.84rem;color:var(--white)">'+escBaja(it.n)+'<div style="font-size:.66rem;color:var(--gray)">acá hay '+aca+'</div></span>'+
+            '<span style="font-size:.7rem;color:var(--gray)">piden '+it.cant+'</span>'+
+            '<input type="number" min="0" max="'+Math.min(it.cant, aca)+'" inputmode="numeric" id="plPrep_'+p._id+'_'+k+'" value="'+Math.min(it.cant, aca)+'" style="width:64px;background:#111;border:1.5px solid var(--border);color:var(--white);border-radius:4px;padding:7px;font-size:.88rem;text-align:center">'+
+          '</div>';
+        }).join('')+
+        '<button type="button" onclick="plPreparar(\''+p._id+'\')" style="width:100%;margin-top:10px;background:#a78bfa;color:#120a24;border:none;border-radius:6px;padding:12px;font-family:Oswald,sans-serif;font-size:.88rem;letter-spacing:1px;font-weight:700;cursor:pointer">📦 Listo para retirar</button>'+
+        '<button type="button" onclick="plRechazar(\''+p._id+'\')" style="width:100%;margin-top:6px;background:none;border:1px solid var(--red);color:var(--red);border-radius:6px;padding:9px;font-family:Oswald,sans-serif;font-size:.74rem;cursor:pointer">✕ No se puede mandar (rechazar)</button>'+
+      '</div>';
+    }).join('');
+  }
+  var b = document.getElementById('plEnCaminoCont');
+  if(b){
+    var ec = plEnCamino();
+    b.innerHTML = !ec.length ? '' : tit('var(--green)', '🚚 Pedidos en camino — confirmá lo que llegó') + ec.map(function(p){
+      return '<div style="'+card('34,197,94')+'">'+
+        '<div style="font-size:.85rem;color:var(--white);font-weight:700">De '+trNombreLocal(p.hacia)+' · preparado '+trFechaCorta(p.preparadoEn||p.fecha)+'</div>'+
+        '<div style="font-size:.72rem;color:var(--gray);margin-bottom:8px">Lo preparó '+escBaja(p.preparadoPor||'—')+' · lo pediste el '+trFechaCorta(p.fecha)+'</div>'+
+        '<div style="font-size:.7rem;color:var(--light);margin-bottom:6px">Contá lo que llegó. Si algo vino distinto, corregí el número:</div>'+
+        (p.enviados||[]).map(function(it, k){
+          return '<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid rgba(255,255,255,.06)">'+
+            '<span style="flex:1;font-size:.84rem;color:var(--white)">'+escBaja(it.n)+'</span>'+
+            '<span style="font-size:.7rem;color:var(--gray)">mandaron '+it.cant+(it.pedido != null && it.pedido !== it.cant ? ' (pediste '+it.pedido+')' : '')+'</span>'+
+            '<input type="number" min="0" inputmode="numeric" id="plRec_'+p._id+'_'+k+'" value="'+it.cant+'" style="width:64px;background:#111;border:1.5px solid var(--border);color:var(--white);border-radius:4px;padding:7px;font-size:.88rem;text-align:center">'+
+          '</div>';
+        }).join('')+
+        '<button type="button" onclick="plRecibir(\''+p._id+'\')" style="width:100%;margin-top:10px;background:var(--green);color:#04170b;border:none;border-radius:6px;padding:12px;font-family:Oswald,sans-serif;font-size:.88rem;letter-spacing:1px;font-weight:700;cursor:pointer">✅ Confirmar lo que llegó</button>'+
+      '</div>';
+    }).join('');
+  }
+  var c = document.getElementById('plPendCont');
+  if(c){
+    var mp = plMisPedidos(), me = plMisEnvios();
+    var fila = function(txt, sub, btn){
+      return '<div style="display:flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--border);border-radius:6px;padding:9px 10px;margin-bottom:6px">'+
+        '<div style="flex:1;min-width:0"><div style="font-size:.82rem;color:var(--white)">'+txt+'</div><div style="font-size:.68rem;color:var(--gray)">'+sub+'</div></div>'+btn+'</div>';
+    };
+    var cuantos = function(l){ var n = (l||[]).reduce(function(a, it){ return a + (Number(it.cant)||0); }, 0); return (l||[]).length+((l||[]).length===1?' producto':' productos')+' ('+n+' u.)'; };
+    c.innerHTML =
+      (mp.length ? '<div style="font-family:Oswald,sans-serif;font-size:.68rem;letter-spacing:2px;color:var(--gold);margin:18px 0 8px;text-transform:uppercase">Pedidos hechos, esperando que los preparen</div>'+
+        mp.map(function(p){ return fila('A '+otro+' · '+cuantos(p.items), trFechaCorta(p.fecha)+' · '+escBaja(p.pedidoPor||'')+' · ⏳ esperando que lo preparen',
+          '<button type="button" onclick="plCancelar(\''+p._id+'\')" style="background:none;border:1px solid var(--red);color:var(--red);border-radius:4px;padding:6px 10px;font-size:.72rem;cursor:pointer">Cancelar</button>'); }).join('') : '')+
+      (me.length ? '<div style="font-family:Oswald,sans-serif;font-size:.68rem;letter-spacing:2px;color:var(--gold);margin:18px 0 8px;text-transform:uppercase">Preparados por acá, esperando que los reciban</div>'+
+        me.map(function(p){ return fila('Para '+trNombreLocal(p.desde)+' · '+cuantos(p.enviados), trFechaCorta(p.preparadoEn||p.fecha)+' · '+escBaja(p.preparadoPor||'')+' · 🚚 en camino',
+          '<button type="button" onclick="plAnularEnvio(\''+p._id+'\')" style="background:none;border:1px solid var(--red);color:var(--red);border-radius:4px;padding:6px 10px;font-size:.72rem;cursor:pointer">Anular</button>'); }).join('') : '');
+  }
+}
+
+// Limay que provee: prepara y confirma. Recién acá baja su stock.
+function plPreparar(id){
+  var p = _plVivos.find(function(x){ return x._id === id; });
+  if(!p) return;
+  var enviados = [], filas = '', totP = 0, totE = 0;
+  for(var k = 0; k < (p.items||[]).length; k++){
+    var it = p.items[k];
+    var inp = document.getElementById('plPrep_'+id+'_'+k);
+    var v = inp ? parseInt(inp.value) : NaN;
+    var aca = Math.max(0, plStockAca(it.n));
+    if(isNaN(v) || v < 0){ showToast('Revisá la cantidad de '+it.n, true); return; }
+    if(v > it.cant){ showToast(it.n+': pidieron '+it.cant+', no se puede mandar más', true); return; }
+    if(v > aca){ showToast(it.n+': acá hay '+aca+', no se puede mandar más', true); return; }
+    totP += it.cant; totE += v;
+    if(v > 0){
+      var pr = PRODUCTS.find(function(x){ return x.name === it.n; });
+      var prod = null; try{ prod = pr ? JSON.parse(JSON.stringify(pr)) : null; }catch(e){}
+      enviados.push({ n: it.n, cant: v, pedido: it.cant, restado: v, prod: prod });
+    }
+    filas += '<div style="display:grid;grid-template-columns:1fr 60px 60px 100px;gap:6px;align-items:center;padding:8px 4px;border-top:1px solid var(--border);font-size:.82rem">'+
+      '<span style="color:var(--white);min-width:0">'+_rvEsc(it.n)+'</span>'+
+      '<span style="text-align:right;color:var(--gray)">'+it.cant+'</span>'+
+      '<span style="text-align:right;font-family:Oswald,sans-serif;font-size:.95rem;color:'+(v !== it.cant ? 'var(--gold)' : '#a78bfa')+'">'+v+'</span>'+
+      '<span style="text-align:right;color:var(--gray);font-size:.74rem">'+aca+' → <b style="color:var(--white)">'+(aca - v)+'</b></span>'+
+    '</div>';
+  }
+  if(!enviados.length){ showToast('No hay nada para mandar. Si no se puede, tocá "rechazar".', true); return; }
+  var para = trNombreLocal(p.desde);
+  var ov = _rvOverlay('lrTrRevOv');
+  ov.innerHTML =
+    '<div style="background:var(--surface);border-radius:10px;padding:18px;width:540px;max-width:96vw;margin:auto">'+
+      '<div style="font-family:Oswald,sans-serif;font-size:.85rem;letter-spacing:2px;color:#a78bfa;text-transform:uppercase">📦 Revisá lo que preparaste para '+para+'</div>'+
+      '<div style="font-size:.75rem;color:var(--gray);margin:4px 0 12px">Todavía NO bajó nada del stock. Al confirmar, baja de acá y a '+para+' le avisa que va en camino.</div>'+
+      '<div style="display:grid;grid-template-columns:1fr 60px 60px 100px;gap:6px;font-size:.6rem;color:var(--gray);text-transform:uppercase;letter-spacing:1px;font-family:Oswald,sans-serif;padding:0 4px 4px"><span>Producto</span><span style="text-align:right">Piden</span><span style="text-align:right">Mandás</span><span style="text-align:right">Stock acá</span></div>'+
+      filas+
+      '<div style="border-top:2px solid var(--border);margin-top:4px;padding:10px 4px;font-size:.82rem;color:var(--white)">Piden <b>'+totP+'</b> u. · mandás <b>'+totE+'</b> u.</div>'+
+      (totE !== totP ? '<div style="font-size:.74rem;color:var(--gold);margin-bottom:6px">Mandás distinto a lo pedido: '+para+' lo va a ver.</div>' : '')+
+      '<button type="button" id="trRevOk" style="width:100%;margin-top:6px;background:#a78bfa;color:#120a24;border:none;font-weight:700;'+_rvBtn+'">✓ Está bien, listo para retirar</button>'+
+      '<button type="button" id="trRevCorr" style="width:100%;margin-top:8px;background:none;border:1px solid var(--gold);color:var(--gold);'+_rvBtn+'">✏️ Corregir</button>'+
+    '</div>';
+  document.getElementById('trRevCorr').onclick = function(){ _rvCerrar('lrTrRevOv'); };
+  document.getElementById('trRevOk').onclick = function(){
+    this.disabled = true;
+    plCambiarEstado(id, 'pedido', 'preparado', { enviados: enviados, preparadoPor: trResp(), preparadoEn: new Date().toISOString() }).then(function(){
+      var mov = enviados.map(function(it){ return { n: it.n, cant: it.cant }; });
+      var pStock = trSumarStock(mov, -1);
+      trAnotarMovimiento(mov, -1, 'Pedido de '+para, 'Pedido de '+para+' (preparado) · '+mov.length+' producto'+(mov.length===1?'':'s'));
+      autoSaveNow();
+      renderRecepPedLoc();
+      _trComprobar({ titulo: 'Pedido de '+para, id: id, col: plCol(), estado: 'preparado', mov: mov, signo: -1, promesas: [pStock],
+        msgOk: '✅ El pedido quedó como preparado: '+para+' ya ve que va en camino.', tituloOk: 'Pedido preparado' });
+    }).catch(function(e){ _rvCerrar('lrTrRevOv'); plErr(e, 'confirmalo'); renderRecepPedLoc(); });
+  };
+}
+function plRechazar(id){
+  var p = _plVivos.find(function(x){ return x._id === id; });
+  if(!p) return;
+  var motivo = prompt('¿Por qué no se puede mandar? (le llega a '+trNombreLocal(p.desde)+')', 'No hay stock suficiente');
+  if(motivo === null) return;
+  plCambiarEstado(id, 'pedido', 'rechazado', { rechazadoPor: trResp(), rechazadoEn: new Date().toISOString(), motivo: String(motivo).slice(0, 200) })
+    .then(function(){ showToast('Pedido rechazado — le avisa a '+trNombreLocal(p.desde)); renderRecepPedLoc(); })
+    .catch(function(e){ plErr(e, 'rechazalo'); });
+}
+function plCancelar(id){
+  if(!confirm('¿Cancelar este pedido? Todavía no lo prepararon, no se toca ningún stock.')) return;
+  plCambiarEstado(id, 'pedido', 'cancelado', { canceladoPor: trResp(), canceladoEn: new Date().toISOString() })
+    .then(function(){ showToast('Pedido cancelado'); renderRecepPedLoc(); })
+    .catch(function(e){ plErr(e, 'cancelalo'); });
+}
+// El que lo preparó lo anula antes de que lo reciban: vuelve a su stock lo que bajó.
+function plAnularEnvio(id){
+  var p = _plVivos.find(function(x){ return x._id === id; });
+  if(!p) return;
+  if(!confirm('¿Anular este pedido preparado para '+trNombreLocal(p.desde)+'?\n\nLa mercadería vuelve al stock de acá.')) return;
+  plCambiarEstado(id, 'preparado', 'anulado', { anuladoPor: trResp(), anuladoEn: new Date().toISOString() }).then(function(){
+    var mov = (p.enviados||[]).map(function(it){ return { n: it.n, cant: (typeof it.restado === 'number') ? it.restado : it.cant }; }).filter(function(m){ return m.cant > 0; });
+    trSumarStock(mov, 1);
+    trAnotarMovimiento(mov, 1, 'Anulado', 'Pedido anulado (vuelve al stock) · '+mov.length+' producto'+(mov.length===1?'':'s'));
+    autoSaveNow();
+    showToast('↩ Pedido anulado — el stock volvió');
+    renderRecepPedLoc();
+  }).catch(function(e){ plErr(e, 'anulalo'); });
+}
+// El que pidió: cuenta, revisa y recién ahí se suma a su stock.
+function plRecibir(id){
+  var p = _plVivos.find(function(x){ return x._id === id; });
+  if(!p) return;
+  var recibidos = [], difs = [], filas = '', totE = 0, totR = 0;
+  for(var k = 0; k < (p.enviados||[]).length; k++){
+    var it = p.enviados[k];
+    var inp = document.getElementById('plRec_'+id+'_'+k);
+    var v = inp ? parseInt(inp.value) : it.cant;
+    if(isNaN(v) || v < 0){ showToast('Revisá la cantidad de '+it.n, true); return; }
+    recibidos.push({ n: it.n, cant: v });
+    if(v !== it.cant) difs.push(it.n+': mandaron '+it.cant+', llegaron '+v);
+    totE += it.cant; totR += v;
+    var hay = plStockAca(it.n);
+    filas += '<div style="display:grid;grid-template-columns:1fr 64px 64px 100px;gap:6px;align-items:center;padding:8px 4px;border-top:1px solid var(--border);font-size:.82rem">'+
+      '<span style="color:var(--white);min-width:0">'+_rvEsc(it.n)+(it.prod && !PRODUCTS.some(function(x){ return x.name === it.n; }) ? ' <span style="color:var(--green);font-size:.66rem;font-family:Oswald,sans-serif">✚ NUEVO ACÁ</span>' : '')+'</span>'+
+      '<span style="text-align:right;color:var(--gray)">'+it.cant+'</span>'+
+      '<span style="text-align:right;font-family:Oswald,sans-serif;font-size:.95rem;color:'+(v !== it.cant ? 'var(--red)' : 'var(--green)')+'">'+v+'</span>'+
+      '<span style="text-align:right;color:var(--gray);font-size:.74rem">'+hay+' → <b style="color:var(--white)">'+(hay + v)+'</b></span>'+
+    '</div>';
+  }
+  var de = trNombreLocal(p.hacia);
+  var ov = _rvOverlay('lrTrRevOv');
+  ov.innerHTML =
+    '<div style="background:var(--surface);border-radius:10px;padding:18px;width:540px;max-width:96vw;margin:auto">'+
+      '<div style="font-family:Oswald,sans-serif;font-size:.85rem;letter-spacing:2px;color:var(--green);text-transform:uppercase">📥 Revisá lo que llegó de '+de+'</div>'+
+      '<div style="font-size:.75rem;color:var(--gray);margin:4px 0 12px">Todavía NO se sumó nada al stock. Fijate que lo contado coincida con la mercadería.</div>'+
+      '<div style="display:grid;grid-template-columns:1fr 64px 64px 100px;gap:6px;font-size:.6rem;color:var(--gray);text-transform:uppercase;letter-spacing:1px;font-family:Oswald,sans-serif;padding:0 4px 4px"><span>Producto</span><span style="text-align:right">Mandaron</span><span style="text-align:right">Llegaron</span><span style="text-align:right">Stock acá</span></div>'+
+      filas+
+      '<div style="border-top:2px solid var(--border);margin-top:4px;padding:10px 4px;font-size:.82rem;color:var(--white)">Mandaron <b>'+totE+'</b> u. · llegaron <b>'+totR+'</b> u.</div>'+
+      (difs.length ? '<div style="font-size:.74rem;color:var(--red);margin-bottom:6px">⚠ Llegó distinto a lo que mandaron. La diferencia queda anotada para el dueño.</div>' : '')+
+      '<button type="button" id="trRevOk" style="width:100%;margin-top:6px;background:var(--green);color:#04170b;border:none;font-weight:700;'+_rvBtn+'">✓ Está bien, confirmar lo que llegó</button>'+
+      '<button type="button" id="trRevCorr" style="width:100%;margin-top:8px;background:none;border:1px solid var(--gold);color:var(--gold);'+_rvBtn+'">✏️ Corregir (vuelvo a contar)</button>'+
+    '</div>';
+  document.getElementById('trRevCorr').onclick = function(){ _rvCerrar('lrTrRevOv'); };
+  document.getElementById('trRevOk').onclick = function(){
+    this.disabled = true;
+    plCambiarEstado(id, 'preparado', 'recibido', { recibidoPor: trResp(), recibidoEn: new Date().toISOString(), recibidos: recibidos, conDiferencia: difs.length > 0 }).then(function(){
+      var nuevos = [];
+      (p.enviados||[]).forEach(function(it){
+        if(it.prod && !PRODUCTS.some(function(x){ return x.name === it.n; }) && !nuevos.some(function(x){ return x.name === it.n; })) nuevos.push(it.prod);
+      });
+      if(nuevos.length && window.__lrSaveProductos){
+        nuevos.forEach(function(x){ PRODUCTS.push(x); });
+        window.__lrSaveProductos(PRODUCTS, [], nuevos.map(function(x){ return x.name; }));
+      }
+      var mov = recibidos.filter(function(r){ return r.cant > 0; });
+      var pStock = trSumarStock(mov, 1);
+      trAnotarMovimiento(mov, 1, 'Pedido a '+de, 'Pedido a '+de+' (recibido) · '+mov.length+' producto'+(mov.length===1?'':'s'));
+      autoSaveNow();
+      renderRecepPedLoc();
+      _trComprobar({ titulo: 'Pedido a '+de+(difs.length?' (con diferencia anotada)':''), id: id, col: plCol(), estado: 'recibido', mov: mov, signo: 1, promesas: [pStock],
+        msgOk: '✅ El pedido quedó como recibido.', tituloOk: 'Pedido recibido' });
+    }).catch(function(e){ _rvCerrar('lrTrRevOv'); plErr(e, 'confirmalo'); renderRecepPedLoc(); });
+  };
+}
+function plPintarHistorial(){
+  var el = document.getElementById('plHistorialCont');
+  if(!el) return;
+  plCol().orderBy('fecha', 'desc').limit(40).get().then(function(snap){
+    var lista = [];
+    snap.forEach(function(d){ var x = d.data(); if(x.estado !== 'pedido' && x.estado !== 'preparado') lista.push(x); });
+    if(!lista.length){ el.innerHTML = '<div style="font-size:.75rem;color:var(--gray)">Todavía no hubo pedidos entre locales.</div>'; return; }
+    el.innerHTML = lista.slice(0, 15).map(function(p){
+      var pedi = p.desde === trMiLocal();
+      var difs = [];
+      if(p.estado === 'recibido' && p.recibidos){
+        (p.enviados||[]).forEach(function(it, k){ var r = p.recibidos[k]; if(r && r.cant !== it.cant) difs.push(escBaja(it.n)+': mandaron '+it.cant+' → llegaron '+r.cant); });
+      }
+      var menos = [];
+      (p.enviados||[]).forEach(function(it){ if(it.pedido != null && it.pedido !== it.cant) menos.push(escBaja(it.n)+': pidieron '+it.pedido+', mandaron '+it.cant); });
+      var est = { recibido: difs.length ? '<span style="color:var(--red)">⚠ llegó distinto</span>' : '<span style="color:var(--green)">✓ recibido</span>',
+        cancelado: '<span style="color:var(--gray)">cancelado</span>', rechazado: '<span style="color:var(--red)">rechazado</span>', anulado: '<span style="color:var(--gray)">anulado</span>' }[p.estado] || p.estado;
+      var lista2 = (p.estado === 'recibido' || p.estado === 'anulado') ? (p.enviados||[]) : (p.items||[]);
+      return '<div style="background:var(--card);border:1px solid '+(difs.length?'rgba(210,32,31,.5)':'var(--border)')+';border-radius:6px;padding:8px 10px;margin-bottom:6px">'+
+        '<div style="display:flex;justify-content:space-between;gap:8px;font-size:.8rem;color:var(--white)"><span>'+(pedi?'📝 Pedido a '+trNombreLocal(p.hacia):'📦 Pedido de '+trNombreLocal(p.desde))+' · '+lista2.length+(lista2.length===1?' producto':' productos')+'</span>'+est+'</div>'+
+        '<div style="font-size:.68rem;color:var(--gray)">'+trFechaCorta(p.fecha)+' · pidió '+escBaja(p.pedidoPor||'—')+(p.preparadoPor?' · preparó '+escBaja(p.preparadoPor):'')+(p.recibidoPor?' · recibió '+escBaja(p.recibidoPor):'')+'</div>'+
+        '<div style="font-size:.7rem;color:var(--light);margin-top:3px">'+lista2.map(function(it){ return escBaja(it.n)+' ×'+it.cant; }).join(' · ')+'</div>'+
+        (menos.length ? '<div style="font-size:.7rem;color:var(--gold);margin-top:3px">'+menos.join(' · ')+'</div>' : '')+
+        (p.motivo ? '<div style="font-size:.7rem;color:var(--red);margin-top:3px">Motivo: '+escBaja(p.motivo)+'</div>' : '')+
+        (difs.length ? '<div style="font-size:.7rem;color:#f87171;margin-top:3px">Diferencia: '+difs.join(' · ')+'</div>' : '')+
+      '</div>';
+    }).join('');
+  }).catch(function(){ el.innerHTML = '<div style="font-size:.75rem;color:var(--gray)">No se pudo cargar (sin señal).</div>'; });
+}
+
+// Escucha en vivo los pedidos sin terminar y avisa.
+(function(){
+  var t = setInterval(function(){
+    if(!window.__lrDB || !window.__lrUsuario || window.__lrEsPuesto) return;
+    clearInterval(t);
+    // Dos escuchas simples (una por estado), igual que en Traspaso.
+    var ya = false, porEstado = { pedido: [], preparado: [] }, listos = {};
+    var alCambiar = function(){
+      var antesP = plPorPreparar().map(function(p){ return p._id; }), antesC = plEnCamino().map(function(p){ return p._id; });
+      var antesR = _plVivos.filter(function(p){ return p.desde === trMiLocal(); }).map(function(p){ return p._id; });
+      _plVivos = porEstado.pedido.concat(porEstado.preparado);
+      _plVivos.sort(function(a,b){ return String(a.fecha).localeCompare(String(b.fecha)); });
+      if(!(listos.pedido && listos.preparado)) return;
+      if(ya){
+        if(plPorPreparar().some(function(p){ return antesP.indexOf(p._id) === -1; })) showToast('📝 '+trNombreLocal(trOtroLocal())+' te hizo un pedido — preparalo en Recepción → Pedido a local');
+        if(plEnCamino().some(function(p){ return antesC.indexOf(p._id) === -1; })) showToast('🚚 Tu pedido a '+trNombreLocal(trOtroLocal())+' fue confirmado — va en camino');
+        // Pedido mío que desapareció de los vivos sin que yo lo reciba: lo rechazaron (o lo anularon).
+        var ahoraIds = _plVivos.map(function(p){ return p._id; });
+        antesR.forEach(function(idx){
+          if(ahoraIds.indexOf(idx) === -1) plCol().doc(idx).get().then(function(d){
+            var x = d.data(); if(x && (x.estado === 'rechazado' || x.estado === 'anulado')) showToast('✕ '+trNombreLocal(trOtroLocal())+' '+(x.estado==='rechazado'?'rechazó':'anuló')+' tu pedido'+(x.motivo?': '+x.motivo:''), true);
+          }).catch(function(){});
+        });
+      }
+      ya = true;
+      pintarAvisoPedLoc();
+      var pane = document.getElementById('recepPanePedloc');
+      if(pane && pane.classList.contains('active')){ plPintarVivos(); plPintarHistorial(); }
+    };
+    ['pedido', 'preparado'].forEach(function(est){
+      plCol().where('estado', '==', est).onSnapshot(function(snap){
+        var l = [];
+        snap.forEach(function(d){ var x = d.data(); x._id = d.id; l.push(x); });
+        porEstado[est] = l; listos[est] = true;
+        alCambiar();
+      }, function(e){ console.warn('pedidos entre locales', e); });
+    });
+  }, 1000);
+})();
+function pintarAvisoPedLoc(){
+  var hr = document.querySelector('header .header-right');
+  if(!hr) return;
+  var el = document.getElementById('lrAvisoPedLoc');
+  var a = plPorPreparar().length, b = plEnCamino().length;
+  if(!a && !b){ if(el) el.style.display = 'none'; return; }
+  if(!el){
+    el = document.createElement('span'); el.id = 'lrAvisoPedLoc';
+    el.style.cssText = 'cursor:pointer;font-family:Oswald,sans-serif;font-size:.63rem;letter-spacing:1px;padding:3px 9px;border-radius:12px;background:rgba(167,139,250,.15);color:#a78bfa;border:1px solid rgba(167,139,250,.7);white-space:nowrap';
+    el.onclick = function(){ irATraspasoPorRecibir('pedloc'); };
+    hr.appendChild(el);
+  }
+  el.textContent = a ? ('📝 Pedido por preparar' + (a > 1 ? ' ('+a+')' : '')) : ('🚚 Pedido en camino' + (b > 1 ? ' ('+b+')' : ''));
+  el.style.display = '';
+}
+
 // Píldora en el encabezado de la caja cuando hay algo por recibir.
 function pintarAvisoTraspaso(){
   var hr = document.querySelector('header .header-right');
@@ -41262,14 +41739,15 @@ function pintarAvisoTraspaso(){
   el.textContent = '🚚 Traspaso por recibir' + (n > 1 ? ' ('+n+')' : '');
   el.style.display = '';
 }
-function irATraspasoPorRecibir(){
+function irATraspasoPorRecibir(tab){
+  tab = (tab === 'pedloc') ? 'pedloc' : 'traspaso';
   var rs = document.getElementById('recepScreen');
-  if(rs && rs.classList.contains('open') && typeof recepPuedeRecepcion==='function' && recepPuedeRecepcion()){ selRecepTab('traspaso'); return; }
+  if(rs && rs.classList.contains('open') && typeof recepPuedeRecepcion==='function' && recepPuedeRecepcion()){ selRecepTab(tab); return; }
   if(!currentEmp){ showToast('Abrí un turno para recibir el traspaso', true); return; }
   if(!(currentEmp.rol === 'admin' || currentEmp.accesoRecepcion)){
     showToast('Lo confirma alguien con acceso a Recepción', true); return;
   }
-  _trAbrirAlEntrar = true;
+  _trAbrirAlEntrar = tab;
   pedirPinRecepcion();
 }
 
@@ -41423,9 +41901,9 @@ function _trComprobar(o){
     '</div>';
   var esperado = {};
   o.mov.forEach(function(it){ esperado[it.n] = it.stock; });
-  var listo = function(){ _rvCerrar('lrTrRevOv'); if(typeof renderRecepTraspaso==='function') renderRecepTraspaso(); };
+  var listo = function(){ _rvCerrar('lrTrRevOv'); if(o.col){ if(typeof renderRecepPedLoc==='function') renderRecepPedLoc(); } else if(typeof renderRecepTraspaso==='function') renderRecepTraspaso(); };
   Promise.all((o.promesas||[]).map(function(p){ return Promise.resolve(p).catch(function(){}); })).then(function(){
-    var lDoc = trCol().doc(o.id).get({source:'server'});
+    var lDoc = (o.col || trCol()).doc(o.id).get({source:'server'});
     var tiempo = new Promise(function(_, rej){ setTimeout(function(){ rej(new Error('tiempo')); }, 15000); });
     return Promise.all([Promise.race([lDoc, tiempo]), _stockNubeDe(o.mov.map(function(it){ return it.n; }))]);
   }).then(function(r){
@@ -41450,13 +41928,13 @@ function _trComprobar(o){
       '</div>';
     }).join('');
     var docFila = '<div style="padding:8px 4px;font-size:.82rem;color:'+(docOk?'var(--green)':'var(--red)')+'">'+
-      (docOk ? '✅ El traspaso quedó registrado'+(o.estado==='enviado' ? ': '+trNombreLocal(trOtroLocal())+' ya lo ve en "Por recibir".' : ' como recibido.')
-             : '⚠️ El traspaso NO quedó registrado en la nube'+(o.estado==='enviado' ? ': el otro local no lo va a ver.' : '.'))+
+      (docOk ? (o.msgOk || ('✅ El traspaso quedó registrado'+(o.estado==='enviado' ? ': '+trNombreLocal(trOtroLocal())+' ya lo ve en "Por recibir".' : ' como recibido.')))
+             : '⚠️ '+(o.col ? 'El pedido' : 'El traspaso')+' NO quedó registrado en la nube'+(o.estado==='enviado' ? ': el otro local no lo va a ver.' : '.'))+
       ((!docOk && o.estado==='enviado' && o.doc) ? '<br><button type="button" id="trReDoc" style="margin-top:6px;background:none;border:1px solid var(--red);color:var(--red);border-radius:5px;padding:7px 10px;font-family:Oswald,sans-serif;font-size:.72rem;cursor:pointer">🔁 Volver a registrarlo</button>' : '')+
     '</div>';
     ov.innerHTML =
       '<div style="background:var(--surface);border-radius:10px;padding:18px;width:520px;max-width:96vw;margin:auto">'+
-        '<div style="font-family:Oswald,sans-serif;font-size:.85rem;letter-spacing:2px;color:'+(malos?'var(--red)':'var(--green)')+';text-transform:uppercase">'+(malos ? '⚠️ Hay algo que no coincide' : '✅ '+(o.estado==='enviado'?'Traspaso enviado':'Traspaso recibido')+' y comprobado')+'</div>'+
+        '<div style="font-family:Oswald,sans-serif;font-size:.85rem;letter-spacing:2px;color:'+(malos?'var(--red)':'var(--green)')+';text-transform:uppercase">'+(malos ? '⚠️ Hay algo que no coincide' : '✅ '+(o.tituloOk || (o.estado==='enviado'?'Traspaso enviado':'Traspaso recibido'))+' y comprobado')+'</div>'+
         '<div style="font-size:.75rem;color:var(--gray);margin:4px 0 6px">'+_rvEsc(o.titulo)+' · esto es lo que quedó en la nube.'+(malos ? ' Si en este rato hubo ventas o ingresos de ese producto, la diferencia puede ser eso: fijate antes de ajustar.' : '')+'</div>'+
         docFila+filas+
         '<button type="button" id="trCompListo" style="width:100%;margin-top:12px;background:var(--green);color:var(--black);border:none;font-weight:700;'+_rvBtn+'">Listo</button>'+
@@ -41483,7 +41961,7 @@ function _trComprobar(o){
       '<div style="background:var(--surface);border-radius:10px;padding:18px;width:520px;max-width:96vw;margin:auto">'+
         '<div style="font-family:Oswald,sans-serif;font-size:.85rem;letter-spacing:2px;color:var(--gold);text-transform:uppercase">💾 Guardado en este equipo</div>'+
         '<div style="font-size:.78rem;color:var(--light);margin:8px 0">No se pudo comprobar con la nube (sin señal o muy lenta). Se sube solo cuando vuelva la señal.</div>'+
-        '<div style="font-size:.72rem;color:var(--gray)">Después fijate en <b>Últimos traspasos</b> que figure.</div>'+
+        '<div style="font-size:.72rem;color:var(--gray)">Después fijate en <b>'+(o.col ? 'Últimos pedidos' : 'Últimos traspasos')+'</b> que figure.</div>'+
         '<button type="button" id="trCompListo" style="width:100%;margin-top:12px;background:var(--green);color:var(--black);border:none;font-weight:700;'+_rvBtn+'">Listo</button>'+
       '</div>';
     document.getElementById('trCompListo').onclick = listo;
