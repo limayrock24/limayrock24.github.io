@@ -1133,11 +1133,13 @@ if(window.__lrSucursal === 2){
       nombresTocados.forEach(function(n){ filtroTocados[n] = true; });
     }
     var _hist = [];
+    var _creados = [];   // productos nuevos en este local (para crearlos también en el otro)
     lista.forEach(function(p){
       if(filtroTocados && !filtroTocados[p.name]) return;
       try{
         var antes = prev[p.name];
         if(!antes || stringifyOrdenado(antes) !== stringifyOrdenado(p)){
+          if(!antes) _creados.push(JSON.parse(JSON.stringify(p)));
           _hist.push({ id: p.name, antes: _histClon(antes), despues: _histClon(p) });
           promesas.push(
             window.__lrDB.collection(window.__lrCOL.productos).doc(idSeguro(p.name)).set(limpiarUndefined(p)).catch(function(e){
@@ -1158,7 +1160,17 @@ if(window.__lrSucursal === 2){
       );
     });
     window.__lrHistAnotar('productos', _hist);
-    return Promise.all(promesas);
+    var _todo = Promise.all(promesas);
+    // Productos compartidos entre los dos locales: recién cuando quedó
+    // guardado acá, se crea / renombra / borra también en el otro local
+    // (ver __lrEspejoOtroLocal). El stock nunca se copia.
+    var _bajas = (nombresABorrar || []).slice();
+    if(window.__lrEspejoOtroLocal && (_creados.length || _bajas.length)){
+      _todo.then(function(){
+        try{ window.__lrEspejoOtroLocal(_creados, _bajas); }catch(e){ console.error('Productos compartidos', e); }
+      }, function(){});
+    }
+    return _todo;
   };
 
   // NOTA: existió acá un "camino rápido" (__lrSaveUnProducto) para guardar
@@ -4791,6 +4803,7 @@ body.night-on{background:#080005}
       <button class="ftbtn" id="sp-catweb"      onclick="abrirCatalogoWeb()">🌐 Catálogo web</button>
       <button class="ftbtn" id="sp-codigos"     onclick="switchTab('codigos')">📟 Códigos</button>
       <button class="ftbtn" id="sp-pasarL2" onclick="abrirPasarALimay2()" style="color:#38bdf8;border-color:rgba(56,189,248,.5)">🔁 Pasar a Limay 2</button>
+      <button class="ftbtn" id="sp-igualar" onclick="abrirIgualarLocales()" style="color:#38bdf8;border-color:rgba(56,189,248,.5)">🔗 Igualar los 2 locales</button>
     </div>
 
 
@@ -31489,6 +31502,9 @@ function guardarProdModal() {
   // Se avisa cuál producto se tocó, para que el guardado revise solo ese en vez
   // de recorrer el catálogo entero.
   window.__lrProductosTocados = [nombre];
+  // Productos compartidos: el renombre se repite en el otro local, llevando
+  // su stock al nombre nuevo (ver __lrEspejoOtroLocal).
+  if(huboRename && !prod.sinSincronizar){ (window.__lrRenombres = window.__lrRenombres || {})[nombre] = nombreViejo; }
   // El modal se cierra AL INSTANTE y la lista se refresca: el cambio ya está
   // aplicado y guardado en el dispositivo, así que se puede seguir cargando el
   // siguiente producto sin esperar nada.
@@ -42286,6 +42302,249 @@ function pintarHistorialTraspasos(){
       '</div>';
     }).join('');
   }).catch(function(){ el.innerHTML = '<div style="font-size:.75rem;color:var(--gray)">No se pudo cargar el historial (¿sin internet?).</div>'; });
+}
+// ── PRODUCTOS COMPARTIDOS ENTRE LOS DOS LOCALES ────────────────────────────
+// Los dos locales manejan la misma lista de productos y precios; el STOCK es
+// de cada uno y nunca se copia.
+//  · Los CAMBIOS (precio, costo, código, foto…) los copia la nube sola
+//    (función sincronizarProductoEntreLocales).
+//  · Acá: un producto CREADO en un local se crea en el otro con stock 0 (si
+//    allá no existe ese nombre ni ese código); un RENOMBRE se repite allá y
+//    su stock pasa al nombre nuevo sin cambiar el número; un producto BORRADO
+//    se borra allá solo si allá tiene stock 0 (si tiene, queda y se avisa).
+//  · Un producto con "No sincronizar con el otro local" no se toca.
+function _ccCol(local, nombre){
+  if(local === 2) return window.__lrDB.collection('l2_' + nombre);
+  return window.__lrColOriginal ? window.__lrColOriginal(window.__lrDB, nombre) : window.__lrDB.collection(nombre);
+}
+function _ccId(n){ return String(n).replace(/\//g, '-'); }
+function _ccLimpio(p){ var o = JSON.parse(JSON.stringify(p || {})); Object.keys(o).forEach(function(k){ if(o[k] === undefined) delete o[k]; }); return o; }
+function _ccCodigoOcupado(col, p){
+  // ¿El código de barras ya lo tiene OTRO producto allá?
+  if(!p.codigo) return Promise.resolve(null);
+  return col.where('codigo', '==', p.codigo).limit(2).get().then(function(s){
+    var otro = null;
+    s.forEach(function(d){ var x = d.data() || {}; if(x.name !== p.name && !otro) otro = x.name || d.id; });
+    return otro;
+  });
+}
+function _ccCrear(otro, p, avisos){
+  var pc = _ccCol(otro, 'productos'), ic = _ccCol(otro, 'inventario');
+  return _ccCodigoOcupado(pc, p).then(function(ocupado){
+    if(ocupado){ avisos.push('"'+p.name+'" no se creó en '+trNombreLocal(otro)+': su código ya lo tiene "'+ocupado+'"'); return; }
+    var pr = pc.doc(_ccId(p.name)), ir = ic.doc(_ccId(p.name));
+    return window.__lrDB.runTransaction(function(tx){
+      return Promise.all([tx.get(pr), tx.get(ir)]).then(function(r){
+        if(r[0].exists) return;              // allá ya está: no se pisa
+        tx.set(pr, _ccLimpio(p));
+        if(!r[1].exists) tx.set(ir, { nombre: p.name, stock: 0 });   // stock 0; si ya había ficha, no se toca
+      });
+    });
+  });
+}
+function _ccRenombrar(otro, viejo, p, avisos){
+  var pc = _ccCol(otro, 'productos'), ic = _ccCol(otro, 'inventario');
+  var pv = pc.doc(_ccId(viejo)), pn = pc.doc(_ccId(p.name)), iv = ic.doc(_ccId(viejo)), inn = ic.doc(_ccId(p.name));
+  return _ccCodigoOcupado(pc, p).then(function(ocupado){
+    return window.__lrDB.runTransaction(function(tx){
+      return Promise.all([tx.get(pv), tx.get(pn), tx.get(iv), tx.get(inn)]).then(function(r){
+        var prodViejo = r[0], prodNuevo = r[1], invViejo = r[2], invNuevo = r[3];
+        if(prodViejo.exists && (prodViejo.data() || {}).sinSincronizar) return 'sinSync';
+        if(prodNuevo.exists) return 'yaEsta';
+        if(!prodViejo.exists){
+          // Allá no estaba con el nombre viejo: se crea como nuevo, con stock 0.
+          if(ocupado && ocupado !== viejo) return 'codigo:' + ocupado;
+          tx.set(pn, _ccLimpio(p));
+          if(!invNuevo.exists) tx.set(inn, { nombre: p.name, stock: 0 });
+          return 'creado';
+        }
+        if(invViejo.exists && invNuevo.exists) return 'dosFichas';
+        tx.set(pn, _ccLimpio(p));
+        tx.delete(pv);
+        if(invViejo.exists){
+          // La ficha de stock pasa al nombre nuevo con el MISMO número.
+          tx.set(inn, Object.assign({}, invViejo.data(), { nombre: p.name }));
+          tx.delete(iv);
+        } else if(!invNuevo.exists){
+          tx.set(inn, { nombre: p.name, stock: 0 });
+        }
+        return 'ok';
+      });
+    });
+  }).then(function(res){
+    var otroN = trNombreLocal(otro);
+    if(res === 'yaEsta') avisos.push('En '+otroN+' ya había un "'+p.name+'": "'+viejo+'" quedó con su nombre viejo allá');
+    else if(res === 'dosFichas') avisos.push('En '+otroN+' "'+viejo+'" y "'+p.name+'" tienen stock cada uno: no se renombró allá, revisalo');
+    else if(res && res.indexOf('codigo:') === 0) avisos.push('"'+p.name+'" no se creó en '+otroN+': su código ya lo tiene "'+res.slice(7)+'"');
+    if(res !== 'ok') return;
+    // Proveedores de allá: el producto pasa al nombre nuevo en sus listas.
+    return _ccCol(otro, 'proveedores').where('productos', 'array-contains', viejo).get().then(function(s){
+      var ps = [];
+      s.forEach(function(d){
+        var lista = ((d.data() || {}).productos || []).slice();
+        var i = lista.indexOf(viejo);
+        if(i < 0) return;
+        if(lista.indexOf(p.name) >= 0) lista.splice(i, 1); else lista[i] = p.name;
+        ps.push(d.ref.update({ productos: lista }));
+      });
+      return Promise.all(ps);
+    });
+  });
+}
+function _ccBorrar(otro, nombre, avisos){
+  var pr = _ccCol(otro, 'productos').doc(_ccId(nombre)), ir = _ccCol(otro, 'inventario').doc(_ccId(nombre));
+  return window.__lrDB.runTransaction(function(tx){
+    return Promise.all([tx.get(pr), tx.get(ir)]).then(function(r){
+      if(!r[0].exists) return 0;
+      if((r[0].data() || {}).sinSincronizar) return 0;
+      var st = r[1].exists ? (Number((r[1].data() || {}).stock) || 0) : 0;
+      if(st !== 0) return st;                // allá tiene stock: no se borra
+      tx.delete(pr);
+      if(r[1].exists) tx.delete(ir);         // su ficha de stock (en 0), igual que al borrar acá
+      return 0;
+    });
+  }).then(function(st){
+    if(st) avisos.push('"'+nombre+'" sigue en '+trNombreLocal(otro)+' porque allá tiene stock ('+st+')');
+  });
+}
+window.__lrEspejoOtroLocal = function(creados, bajas){
+  if(!window.__lrDB || !(window.__lrSync && window.__lrSync.productosListos)) return Promise.resolve();
+  // Un guardado masivo (restaurar respaldo, etc.) no se copia producto por
+  // producto: para eso está "Igualar los 2 locales".
+  if(creados.length > 200){ console.warn('Productos compartidos: '+creados.length+' altas juntas, no se copian (usar Igualar)'); return Promise.resolve(); }
+  var otro = trOtroLocal(), ren = window.__lrRenombres || {}, avisos = [], viejos = {};
+  var pasos = [];
+  creados.forEach(function(p){
+    if(!p || !p.name) return;
+    var viejo = ren[p.name];
+    if(viejo){ delete ren[p.name]; viejos[viejo] = true; }
+    if(p.sinSincronizar) return;
+    pasos.push(viejo ? function(){ return _ccRenombrar(otro, viejo, p, avisos); } : function(){ return _ccCrear(otro, p, avisos); });
+  });
+  bajas.forEach(function(n){ if(!viejos[n]) pasos.push(function(){ return _ccBorrar(otro, n, avisos); }); });
+  // De a uno, para no saturar la nube.
+  var cadena = Promise.resolve();
+  pasos.forEach(function(f){ cadena = cadena.then(f).catch(function(e){ console.error('Productos compartidos', e); avisos.push('No se pudo copiar un cambio al otro local ('+((e && e.message) || e)+')'); }); });
+  return cadena.then(function(){
+    if(avisos.length && typeof showToast === 'function') showToast('🔗 '+avisos.join(' · '), true);
+    return avisos;
+  });
+};
+
+// ── IGUALAR LOS 2 LOCALES (una vez, con Limay Rock 1 de base) ──────────────
+// Lee los productos de los dos locales y muestra las diferencias. Al
+// confirmar: lo que está solo en un local se crea en el otro con stock 0, y lo
+// que está en los dos con datos distintos queda como en Limay Rock 1. Nunca
+// cambia un stock que ya existe (las fichas nuevas se crean con "sumá 0").
+var _ig = null;
+function _igDatos(p){ var o = _ccLimpio(p); delete o.sinSincronizar; return stringifyOrdenadoCC(o); }
+function stringifyOrdenadoCC(o){
+  if(o === null || typeof o !== 'object') return JSON.stringify(o);
+  if(Array.isArray(o)) return '[' + o.map(stringifyOrdenadoCC).join(',') + ']';
+  return '{' + Object.keys(o).filter(function(k){ return o[k] !== null && o[k] !== undefined; }).sort().map(function(k){ return JSON.stringify(k) + ':' + stringifyOrdenadoCC(o[k]); }).join(',') + '}';
+}
+function _igCaja(html){
+  var ov = _rvOverlay('lrIgualarOv');
+  ov.innerHTML = '<div style="background:var(--surface);border-radius:10px;padding:18px;width:600px;max-width:96vw;margin:auto">'+
+    '<div style="display:flex;justify-content:space-between;align-items:center"><div style="font-family:Oswald,sans-serif;font-size:.85rem;letter-spacing:2px;color:#38bdf8;text-transform:uppercase">🔗 Igualar los 2 locales</div>'+
+    '<button type="button" onclick="_rvCerrar(\'lrIgualarOv\')" style="background:none;border:none;color:var(--gray);font-size:1.2rem;cursor:pointer">✕</button></div>'+html+'</div>';
+}
+function _igLeer(){
+  var leer = function(l, n){ return _ccCol(l, n).get({source:'server'}); };
+  var tiempo = new Promise(function(_, rej){ setTimeout(function(){ rej(new Error('La nube no respondió a tiempo')); }, 60000); });
+  return Promise.race([Promise.all([leer(1,'productos'), leer(2,'productos'), leer(1,'inventario'), leer(2,'inventario')]), tiempo]).then(function(r){
+    var m = function(s, k){ var o = {}; s.forEach(function(d){ var x = d.data(); if(x && x[k] != null) o[x[k]] = x; }); return o; };
+    return { p1: m(r[0], 'name'), p2: m(r[1], 'name'), i1: m(r[2], 'nombre'), i2: m(r[3], 'nombre') };
+  });
+}
+function _igPlan(d){
+  var cod1 = {}, cod2 = {};
+  Object.keys(d.p1).forEach(function(n){ var c = d.p1[n].codigo; if(c) cod1[c] = n; });
+  Object.keys(d.p2).forEach(function(n){ var c = d.p2[n].codigo; if(c) cod2[c] = n; });
+  var plan = { a2: [], a1: [], cambia: [], revisar: [], sinSync: 0 };
+  Object.keys(d.p1).forEach(function(n){
+    var p = d.p1[n], q = d.p2[n];
+    if(!q){
+      if(p.codigo && cod2[p.codigo]) plan.revisar.push('"'+n+'" (Limay 1) tiene el mismo código que "'+cod2[p.codigo]+'" (Limay 2)');
+      else plan.a2.push(n);
+    } else if(p.sinSincronizar || q.sinSincronizar){ plan.sinSync++; }
+    else if(_igDatos(p) !== _igDatos(q)){
+      var dif = [];
+      if((p.pventa||0) !== (q.pventa||0)) dif.push('precio '+fmt(q.pventa||0)+' → '+fmt(p.pventa||0));
+      if((p.pnoc||0) !== (q.pnoc||0)) dif.push('noche '+fmt(q.pnoc||0)+' → '+fmt(p.pnoc||0));
+      if((p.costo||0) !== (q.costo||0)) dif.push('costo '+fmt(q.costo||0)+' → '+fmt(p.costo||0));
+      if((p.cat||'') !== (q.cat||'')) dif.push('categoría');
+      if((p.codigo||'') !== (q.codigo||'')) dif.push('código');
+      plan.cambia.push({ n: n, dif: dif.length ? dif.join(', ') : 'otros datos' });
+    }
+  });
+  Object.keys(d.p2).forEach(function(n){
+    if(d.p1[n]) return;
+    var q = d.p2[n];
+    if(q.codigo && cod1[q.codigo]){ if(!d.p2[cod1[q.codigo]]) return; plan.revisar.push('"'+n+'" (Limay 2) tiene el mismo código que "'+cod1[q.codigo]+'" (Limay 1)'); }
+    else plan.a1.push(n);
+  });
+  return plan;
+}
+function abrirIgualarLocales(){
+  if(!window.__lrEsPanelAdmin){ showToast('Esto se hace desde el admin', true); return; }
+  _igCaja('<div style="color:var(--gray);padding:30px 0;text-align:center">⏳ Leyendo los productos de los dos locales…</div>');
+  _igLeer().then(function(d){
+    _ig = { d: d, plan: _igPlan(d) };
+    var pl = _ig.plan;
+    var lst = function(a, f){ return a.length ? '<div style="max-height:150px;overflow-y:auto;font-size:.72rem;color:var(--light);background:var(--dark);border-radius:6px;padding:6px 8px;margin-top:4px">'+a.map(function(x){ return '<div>'+_rvEsc(f ? f(x) : x)+'</div>'; }).join('')+'</div>' : ''; };
+    var nada = !pl.a2.length && !pl.a1.length && !pl.cambia.length;
+    _igCaja(
+      '<div style="font-size:.75rem;color:var(--gray);margin:4px 0 12px">Base: <b style="color:var(--white)">LIMAY ROCK 1</b>. Todavía NO se cambió nada. El stock de los dos locales no se toca: los productos que se crean arrancan con stock 0.</div>'+
+      '<div style="font-size:.8rem;color:var(--white);margin-top:8px">📥 Se crean en Limay 2 (stock 0): <b>'+pl.a2.length+'</b></div>'+lst(pl.a2)+
+      '<div style="font-size:.8rem;color:var(--white);margin-top:10px">📥 Se crean en Limay 1 (stock 0): <b>'+pl.a1.length+'</b></div>'+lst(pl.a1)+
+      '<div style="font-size:.8rem;color:var(--white);margin-top:10px">✏️ En Limay 2 quedan como en Limay 1: <b>'+pl.cambia.length+'</b></div>'+lst(pl.cambia, function(x){ return x.n+': '+x.dif; })+
+      (pl.revisar.length ? '<div style="font-size:.8rem;color:var(--red);margin-top:10px">⚠ Para revisar a mano (no se tocan): <b>'+pl.revisar.length+'</b></div>'+lst(pl.revisar) : '')+
+      (pl.sinSync ? '<div style="font-size:.7rem;color:var(--gray);margin-top:8px">'+pl.sinSync+' marcado'+(pl.sinSync===1?'':'s')+' "No sincronizar": se dejan como están.</div>' : '')+
+      (nada ? '<div style="color:var(--green);font-size:.85rem;margin-top:14px">✅ Los dos locales ya tienen los mismos productos y precios.</div>' :
+        '<button type="button" id="igOk" onclick="confirmarIgualarLocales()" style="width:100%;margin-top:14px;background:#38bdf8;color:#04121c;border:none;font-weight:700;'+_rvBtn+'">✓ Igualar</button>')+
+      '<button type="button" onclick="_rvCerrar(\'lrIgualarOv\')" style="width:100%;margin-top:8px;background:none;border:1px solid var(--border);color:var(--gray);'+_rvBtn+'">Cerrar</button>'
+    );
+  }).catch(function(e){
+    _igCaja('<div style="color:var(--red);padding:20px 0">⚠ No se pudo leer: '+_rvEsc((e && e.message) || e)+'</div>');
+  });
+}
+function confirmarIgualarLocales(){
+  if(!_ig) return;
+  var d = _ig.d, pl = _ig.plan;
+  var ops = [];
+  pl.a2.forEach(function(n){ ops.push([_ccCol(2,'productos').doc(_ccId(n)), _ccLimpio(d.p1[n])]); ops.push([_ccCol(2,'inventario').doc(_ccId(n)), { nombre: n, stock: firebase.firestore.FieldValue.increment(0) }, true]); });
+  pl.a1.forEach(function(n){ ops.push([_ccCol(1,'productos').doc(_ccId(n)), _ccLimpio(d.p2[n])]); ops.push([_ccCol(1,'inventario').doc(_ccId(n)), { nombre: n, stock: firebase.firestore.FieldValue.increment(0) }, true]); });
+  pl.cambia.forEach(function(x){ ops.push([_ccCol(2,'productos').doc(_ccId(x.n)), _ccLimpio(d.p1[x.n])]); });
+  _igCaja('<div style="color:var(--gray);padding:30px 0;text-align:center">⏳ Igualando ('+ops.length+' cambios)… no cierres esta pantalla.</div>');
+  var lotes = [];
+  for(var i = 0; i < ops.length; i += 400) lotes.push(ops.slice(i, i + 400));
+  var cadena = Promise.resolve();
+  lotes.forEach(function(l){
+    cadena = cadena.then(function(){
+      var b = window.__lrDB.batch();
+      l.forEach(function(o){ if(o[2]) b.set(o[0], o[1], { merge: true }); else b.set(o[0], o[1]); });
+      return b.commit();
+    });
+  });
+  cadena.then(function(){ return _igLeer(); }).then(function(d2){
+    var pl2 = _igPlan(d2);
+    // Comprobación: ningún stock que existía cambió por esto.
+    var tocados = 0;
+    [['i1','i1'],['i2','i2']].forEach(function(k){
+      Object.keys(d[k[0]]).forEach(function(n){ var a = d[k[0]][n], b2 = d2[k[1]][n]; if(!b2 || Number(a.stock) !== Number(b2.stock)) tocados++; });
+    });
+    var bien = !pl2.a2.length && !pl2.a1.length && !pl2.cambia.length;
+    _igCaja(
+      '<div style="font-size:.85rem;color:'+(bien?'var(--green)':'var(--red)')+';margin:12px 0">'+(bien ? '✅ Listo: los dos locales tienen los mismos productos y precios.' : '⚠ Quedaron diferencias: '+(pl2.a2.length+pl2.a1.length+pl2.cambia.length)+'. Volvé a tocar Igualar.')+'</div>'+
+      '<div style="font-size:.75rem;color:var(--gray)">Creados en Limay 2: '+pl.a2.length+' · creados en Limay 1: '+pl.a1.length+' · actualizados en Limay 2: '+pl.cambia.length+'</div>'+
+      '<div style="font-size:.75rem;color:'+(tocados?'var(--red)':'var(--green)')+';margin-top:6px">'+(tocados ? '⚠ '+tocados+' stock'+(tocados===1?'':'s')+' cambiaron mientras tanto (puede ser una venta en curso): revisalos.' : '✓ Comprobado: ningún stock cambió.')+'</div>'+
+      (pl2.revisar.length ? '<div style="font-size:.75rem;color:var(--red);margin-top:6px">⚠ Para revisar a mano: '+pl2.revisar.map(_rvEsc).join(' · ')+'</div>' : '')+
+      '<button type="button" id="igListo" onclick="_rvCerrar(\'lrIgualarOv\')" style="width:100%;margin-top:14px;background:var(--green);color:var(--black);border:none;font-weight:700;'+_rvBtn+'">Listo</button>'
+    );
+  }).catch(function(e){
+    _igCaja('<div style="color:var(--red);padding:20px 0">⚠ No se pudo terminar: '+_rvEsc((e && e.message) || e)+'. Volvé a abrir Igualar: lo que ya se hizo no se repite.</div>');
+  });
 }
 // ── PASAR A LIMAY 2 ───────────────────────────────────────────────────────
 // Desde el admin de Limay Rock 1: se tildan productos y proveedores y se
