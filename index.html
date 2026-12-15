@@ -33028,6 +33028,7 @@ function abrirRecepMercProveedor(idx) {
     '<div id="rmItemsList">'+itemsHtml+'</div>'+
     '<button class="rm-add-prod-btn" onclick="mostrarBuscadorRmProd(rmProv()?_rmProvActual:-1)">+ Agregar producto de este proveedor</button>'+
     '<button class="rm-add-prod-btn" onclick="crearProductoDesdeRecep()">✚ Crear producto nuevo (no está en el sistema)</button>'+
+    '<button class="rm-add-prod-btn" onclick="abrirTraerDelOtro()" style="border-color:rgba(56,189,248,.55);color:#38bdf8">🏪 Traer de '+trNombreLocal(trOtroLocal())+' (está allá, no acá)</button>'+
     '<div id="rmAddProdBox"></div>'+
     '<button class="rm-confirm-btn" onclick="confirmarRecepcionMerc()">✓ Confirmar recepción</button>';
   restaurarBorradorRecep(prov);
@@ -34040,6 +34041,129 @@ function crearProductoDesdeRecep() {
   guardarBorradorRecep();
   abrirRecepProdModal(null);
   window._rmCrearDesdeRecep = true;
+}
+// ── TRAER UN PRODUCTO DEL OTRO LOCAL A LA RECEPCIÓN ────────────────────────
+// Si llega mercadería que acá no existe pero en el otro local sí, se copia la
+// ficha (nombre, código, categoría, precio, costo, foto) a ESTE local y se
+// agrega a la recepción. Seguridad del stock:
+//  · Del otro local solo se LEE: nunca se escribe nada allá.
+//  · Solo se crea si acá no existe ni el nombre ni el código (se vuelve a
+//    preguntar a la nube antes de crear). Si ya existe, no se toca.
+//  · La ficha de stock nueva arranca en 0 con "sumá 0" (no pisa nada); la
+//    cantidad entra solo por la recepción, con su revisión y comprobación.
+var _rtTrayendo = false;
+function _rtNombreLocalDe(p){
+  var cod = p && p.codigo ? String(p.codigo).trim() : '';
+  var n = normalizarNombreProd(p && p.name || '');
+  var x = (window.PRODUCTS || []).find(function(q){
+    if(!q || !q.name) return false;
+    if(q.name === p.name || normalizarNombreProd(q.name) === n) return true;
+    return !!(cod && q.codigo && String(q.codigo).trim() === cod);
+  });
+  return x ? x.name : null;
+}
+function abrirTraerDelOtro(){
+  if(!rmProv()){ showToast('Elegí primero el proveedor', true); return; }
+  guardarBorradorRecep();
+  var otro = trNombreLocal(trOtroLocal());
+  var ov = _rvOverlay('lrTraerOv');
+  ov.innerHTML =
+    '<div style="background:var(--surface);border-radius:10px;padding:18px;width:540px;max-width:96vw;margin:auto">'+
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">'+
+        '<div style="font-family:Oswald,sans-serif;font-size:.85rem;letter-spacing:2px;color:#38bdf8;text-transform:uppercase">🏪 Traer de '+_rvEsc(otro)+'</div>'+
+        '<button type="button" onclick="_rvCerrar(\'lrTraerOv\')" style="background:none;border:none;color:var(--gray);font-size:1.2rem;cursor:pointer">✕</button>'+
+      '</div>'+
+      '<div style="font-size:.74rem;color:var(--gray);margin:4px 0 10px">Buscá el producto que llegó. Se copia la ficha a este local con stock 0 y queda en la recepción para poner la cantidad. En '+_rvEsc(otro)+' no se cambia nada.</div>'+
+      '<input type="text" id="rtBuscar" placeholder="🔍 Buscar por nombre o código..." autocomplete="off" oninput="rtBuscarOtro()" '+
+        'style="width:100%;box-sizing:border-box;background:var(--dark);border:1.5px solid var(--border);border-radius:6px;padding:11px 12px;color:var(--white);font-family:Barlow,sans-serif;font-size:.9rem;outline:none">'+
+      '<div id="rtInfo" style="font-size:.68rem;color:var(--gray);margin-top:6px"></div>'+
+      '<div id="rtResultados" style="margin-top:8px"></div>'+
+    '</div>';
+  rtPintarInfo();
+  setTimeout(function(){ var i = document.getElementById('rtBuscar'); if(i) i.focus(); }, 100);
+  plCargarOtro(false).then(function(){ rtPintarInfo(); rtBuscarOtro(); });
+}
+function rtPintarInfo(){
+  var el = document.getElementById('rtInfo'); if(!el) return;
+  var otro = trNombreLocal(trOtroLocal());
+  var btn = ' <button type="button" onclick="plCargarOtro(true).then(function(){rtPintarInfo();rtBuscarOtro();});rtPintarInfo()" style="margin-left:6px;background:none;border:1px solid var(--border);color:var(--gray);border-radius:4px;padding:3px 8px;font-size:.68rem;cursor:pointer">🔄 Actualizar</button>';
+  if(_plOtro.cargando){ el.innerHTML = '⏳ Trayendo el catálogo de '+_rvEsc(otro)+'…'; return; }
+  if(!_plOtro.ts){ el.innerHTML = '<span style="color:var(--red)">⚠ No se pudo traer el catálogo de '+_rvEsc(otro)+(_plOtro.error?' ('+_rvEsc(_plOtro.error)+')':'')+'.</span>'+btn; return; }
+  el.innerHTML = 'Catálogo de '+_rvEsc(otro)+': <b style="color:var(--white)">'+_plOtro.prods.length+'</b> productos'+btn;
+}
+function rtBuscarOtro(){
+  var inp = document.getElementById('rtBuscar'), res = document.getElementById('rtResultados');
+  if(!inp || !res) return;
+  var t = normalizarNombreProd(inp.value), tc = inp.value.trim();
+  if(!t && !tc){ res.innerHTML = ''; return; }
+  if(!_plOtro.ts){ res.innerHTML = ''; return; }
+  var lista = _plOtro.prods.filter(function(p){
+    return (t && normalizarNombreProd(p.name).indexOf(t) >= 0) || (tc && p.codigo && String(p.codigo).indexOf(tc) >= 0);
+  }).slice(0, 30);
+  if(!lista.length){
+    res.innerHTML = '<div style="font-size:.75rem;color:var(--gray);padding:8px 2px">No se encontró "'+_rvEsc(inp.value.trim())+'" en '+_rvEsc(trNombreLocal(trOtroLocal()))+'. Si no está en ningún local, creálo con ✚ Crear producto nuevo.</div>';
+    return;
+  }
+  res.innerHTML = lista.map(function(p){
+    var aca = _rtNombreLocalDe(p);
+    var nEsc = _rvEsc(JSON.stringify(p.name));
+    var boton = aca
+      ? '<button type="button" onclick="rtAgregarExistente('+_rvEsc(JSON.stringify(aca))+')" style="background:none;border:1px solid var(--green);color:var(--green);border-radius:4px;padding:7px 10px;font-size:.72rem;cursor:pointer;white-space:nowrap">✓ Ya está acá · agregar</button>'
+      : '<button type="button" class="rtTraerBtn" onclick="rtTraer('+nEsc+')" style="background:#38bdf8;color:#04121c;border:none;border-radius:4px;padding:7px 10px;font-size:.72rem;font-weight:700;cursor:pointer;white-space:nowrap">📋 Traer</button>';
+    return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 4px;border-top:1px solid var(--border)">'+
+      '<div style="min-width:0"><div style="font-size:.82rem;color:var(--white)">'+_rvEsc(p.name)+'</div>'+
+      '<div style="font-size:.66rem;color:var(--gray)">'+_rvEsc(p.cat||'Sin categoría')+(p.codigo?' · '+_rvEsc(p.codigo):'')+(p.pventa?' · '+fmt(p.pventa):'')+
+      (aca && aca !== p.name ? ' · acá se llama "'+_rvEsc(aca)+'"' : '')+'</div></div>'+boton+'</div>';
+  }).join('');
+}
+function rtAgregarExistente(nombre){
+  _rvCerrar('lrTraerOv');
+  agregarNuevoARecep(nombre);
+}
+function rtTraer(nombre){
+  if(_rtTrayendo) return;
+  var p = (_plOtro.prods || []).find(function(x){ return x && x.name === nombre; });
+  if(!p){ showToast('No se encontró el producto en el otro local. Tocá 🔄 Actualizar.', true); return; }
+  var ya = _rtNombreLocalDe(p);
+  if(ya){ rtAgregarExistente(ya); return; }
+  if(!window.__lrDB){ showToast('Sin conexión a la nube', true); return; }
+  _rtTrayendo = true;
+  document.querySelectorAll('.rtTraerBtn').forEach(function(b){ b.disabled = true; b.style.opacity = '.5'; });
+  showToast('⏳ Comprobando que no exista acá…');
+  // Antes de crear, se le pregunta a la nube de ESTE local (no a la memoria
+  // del equipo) si ya existe ese nombre o ese código.
+  var col = window.__lrDB.collection(window.__lrCOL.productos);
+  var lect = [col.doc(String(p.name).replace(/\//g, '-')).get({source:'server'})];
+  if(p.codigo) lect.push(col.where('codigo', '==', p.codigo).limit(1).get({source:'server'}));
+  var tiempo = new Promise(function(_, rej){ setTimeout(function(){ rej(new Error('La nube no respondió a tiempo')); }, 15000); });
+  Promise.race([Promise.all(lect), tiempo]).then(function(r){
+    if(r[0].exists) throw new Error('"'+p.name+'" ya existe en este local. Actualizá la página (F5) y buscalo en la lista.');
+    if(r[1] && !r[1].empty){
+      var otroN = (r[1].docs[0].data() || {}).name || 'otro producto';
+      throw new Error('El código '+p.codigo+' ya lo tiene "'+otroN+'" en este local. Usá ese producto.');
+    }
+    var nuevo = JSON.parse(JSON.stringify(p));
+    PRODUCTS.push(nuevo);
+    window.__lrProductosTocados = [nuevo.name];
+    asegurarFichaStock(nuevo.name);
+    registrarCambioCatalogo('nuevo', nuevo.name, [
+      {campo:'Traído de', antes:'—', despues:trNombreLocal(trOtroLocal())},
+      {campo:'Categoría', antes:'—', despues:nuevo.cat||'—'},
+      {campo:'Precio venta', antes:'—', despues:nuevo.pventa||0}
+    ], _rvQuien());
+    return saveLocal('✅ '+nuevo.name+' traído de '+trNombreLocal(trOtroLocal())+' — poné la cantidad').then(function(){ return nuevo.name; });
+  }).then(function(n){
+    _rtTrayendo = false;
+    try{ filterAll(); }catch(e){}
+    window.__rvNuevos = window.__rvNuevos || {}; window.__rvNuevos[n] = true;
+    _rvCerrar('lrTraerOv');
+    agregarNuevoARecep(n);
+  }).catch(function(e){
+    _rtTrayendo = false;
+    document.querySelectorAll('.rtTraerBtn').forEach(function(b){ b.disabled = false; b.style.opacity = ''; });
+    var m = (e && e.message) || String(e);
+    showToast(/offline|unavailable|network/i.test(m) ? '⚠ Sin internet: no se trajo el producto. Probá de nuevo.' : '⚠ '+m, true);
+  });
 }
 function agregarNuevoARecep(nombre) {
   var provs = getProveedores();
