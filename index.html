@@ -25207,6 +25207,7 @@ function pintarHistorialPedidos() {
       '</div>'+
       '<div id="histPedDet'+i+'" style="display:none;padding:6px 12px 10px">'+det+
         '<button type="button" onclick="verPDFHistorialPedido('+i+')" style="margin-top:8px;width:100%;background:none;border:1px solid rgba(46,204,113,.5);color:var(--green);border-radius:5px;padding:8px;font-family:Oswald,sans-serif;font-size:.74rem;letter-spacing:1px;cursor:pointer">📄 Ver PDF</button>'+
+        '<button type="button" class="histPedCorregir" onclick="corregirPedidoHistorial('+i+')" style="margin-top:6px;width:100%;background:none;border:1px solid var(--gold);color:var(--gold);border-radius:5px;padding:8px;font-family:Oswald,sans-serif;font-size:.74rem;letter-spacing:1px;cursor:pointer">✏️ Corregir este pedido</button>'+
       '</div>'+
     '</div>';
   }).join('');
@@ -25218,6 +25219,30 @@ function verPDFHistorialPedido(i) {
   (r.items||[]).forEach(function(it){ var c = {}; if(it.b) c.b = String(it.b); if(it.u) c.u = String(it.u); cant[it.nombre] = c; });
   document.getElementById('historialPedidosOverlay').classList.remove('open');
   abrirVentanaPDF('Pedido — '+r.proveedor, htmlPedidoPDF(r.proveedor, cant));
+}
+
+// Corregir un pedido ya generado (aunque hayan pasado los 15 minutos): se
+// abre "Armar pedido" con lo que tenía, se cambia lo que haga falta y al
+// generar el PDF se actualiza ese mismo pedido en el historial (no se crea
+// otro). No toca stock ni plata: un pedido es solo la lista para el proveedor.
+function corregirPedidoHistorial(i) {
+  var r = _historialPedidos[i];
+  if(!r) return;
+  var cant = {};
+  (r.items||[]).forEach(function(it){ var c = {}; if(it.b) c.b = String(it.b); if(it.u) c.u = String(it.u); if(c.b || c.u) cant[it.nombre] = c; });
+  var b = leerBorradoresPedido();
+  var previo = b[r.proveedor];
+  var seguir = function(){
+    b = leerBorradoresPedido();
+    b[r.proveedor] = { c: cant, ts: Date.now(), gen: Date.now(), emp: _historialPedidosEmp, regId: r.id, corrige: r.fecha };
+    escribirBorradoresPedido(b);
+    document.getElementById('historialPedidosOverlay').classList.remove('open');
+    if(r.proveedor === 'Sin proveedor asignado') abrirArmarPedidoSinProveedor();
+    else abrirArmarPedidoModal(r.proveedor);
+  };
+  if(previo && previo.c && Object.keys(previo.c).length && previo.regId !== r.id){
+    askConfirm('Tenés otro pedido de '+r.proveedor+' a medias en este equipo. Si corregís este, ese se descarta. ¿Seguir?').then(function(ok){ if(ok) seguir(); });
+  } else seguir();
 }
 
 // ── PEDIDO GUARDADO (minimizar / corregir) ──────────────────────────────────
@@ -25250,7 +25275,7 @@ function guardarBorradorPedido(recienGenerado) {
   if(!Object.keys(_armarPedidoCantidades).length){ delete b[nombre]; escribirBorradoresPedido(b); return; }
   var previo = b[nombre] || {};
   b[nombre] = { c: JSON.parse(JSON.stringify(_armarPedidoCantidades)), ts: Date.now(), gen: recienGenerado ? Date.now() : (previo.gen || null),
-    emp: _armarPedidoModoEmp, regId: _armarPedidoRegId || null };
+    emp: _armarPedidoModoEmp, regId: _armarPedidoRegId || null, corrige: (_armarPedidoRegId && previo.regId === _armarPedidoRegId) ? (previo.corrige || null) : null };
   escribirBorradoresPedido(b);
 }
 function descartarBorradorPedido(nombre) {
@@ -25263,7 +25288,10 @@ function pintarAvisoBorradorPedido(borrador) {
   if(!el) return;
   if(!borrador || !borrador.c){ el.style.display = 'none'; return; }
   var txt;
-  if(borrador.gen){
+  if(borrador.gen && borrador.corrige){
+    var fc = new Date(borrador.corrige);
+    txt = '✏️ Estás corrigiendo el pedido del '+fc.toLocaleDateString('es-AR',{weekday:'short',day:'2-digit',month:'2-digit'})+'. Cambiá lo que haga falta y generá el PDF: se actualiza ese mismo pedido en el historial.';
+  } else if(borrador.gen){
     var resta = Math.max(1, Math.ceil((LR_PEDIDO_EDITAR_MIN*60000 - (Date.now()-borrador.gen))/60000));
     txt = '📄 Este pedido ya lo generaste. Podés corregirlo y volver a generar el PDF — queda guardado '+resta+' min más.';
   } else {
