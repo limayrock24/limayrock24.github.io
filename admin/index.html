@@ -2793,10 +2793,12 @@ if(window.__lrSucursal === 2){
     var __promesas = [];
     var prev = window.__lrSync.ultimoCombosSnapshot || {};
     var _hist = [];
+    var _cambiados = [];   // para copiarlos al otro local (combos compartidos)
     lista.forEach(function(c){
       try{
         var antes = prev[c.nombre];
         if(!antes || stringifyOrdenado(antes) !== stringifyOrdenado(c)){
+          _cambiados.push(JSON.parse(JSON.stringify(c)));
           _hist.push({ id: c.nombre, antes: _histClon(antes), despues: _histClon(c) });
           __promesas.push(window.__lrDB.collection(window.__lrCOL.combos).doc(idSeguro(c.nombre)).set(limpiarUndefined(c)));
         }
@@ -2807,7 +2809,14 @@ if(window.__lrSucursal === 2){
       __promesas.push(window.__lrDB.collection(window.__lrCOL.combos).doc(idSeguro(nombre)).delete());
     });
     window.__lrHistAnotar('combos', _hist);
-      return Promise.all(__promesas);
+    var _todoCb = Promise.all(__promesas);
+    var _bajasCb = (nombresABorrar || []).slice();
+    if(window.__lrEspejoCombos && (_cambiados.length || _bajasCb.length)){
+      _todoCb.then(function(){
+        try{ window.__lrEspejoCombos(_cambiados, _bajasCb); }catch(e){ console.error('Combos compartidos', e); }
+      }, function(){});
+    }
+    return _todoCb;
   };
 
   // Cierres mensuales (resumen de Liquidez por período)
@@ -39336,6 +39345,7 @@ function guardarComboModal() {
     }
   }
 
+  var renombreCb = !!(anterior && anterior.nombre !== nombre);
   if(idx >= 0 && COMBOS[idx]) {
     COMBOS[idx] = data;
     showToast('✅ '+nombre+' actualizado');
@@ -39343,7 +39353,10 @@ function guardarComboModal() {
     COMBOS.push(data);
     showToast('✅ '+nombre+' creado');
   }
-  saveCombos(COMBOS);
+  // Al renombrar se borra el registro con el nombre viejo (si no, quedaba en
+  // la nube y volvía a aparecer) y se avisa al otro local del renombre.
+  if(renombreCb) (window.__lrRenombresCombo = window.__lrRenombresCombo || {})[nombre] = anterior.nombre;
+  saveCombos(COMBOS, renombreCb ? [anterior.nombre] : undefined);
   closeComboModal();
   renderCombos();
 }
@@ -42450,6 +42463,74 @@ window.__lrEspejoOtroLocal = function(creados, bajas){
   });
 };
 
+// ── COMBOS COMPARTIDOS ENTRE LOS DOS LOCALES ───────────────────────────────
+// Los combos aparecen en los dos locales con el mismo nombre, precio, productos
+// y foto. Lo que es de cada local y NO se copia: si está activo o pausado (cada
+// uno lo decide según su stock), su lugar en la lista y su stock armado.
+// Un combo borrado se borra en el otro solo si allá no tiene stock armado.
+var _CB_PROPIOS = ['activo', 'orden'];
+function _cbDatos(c, base){
+  var o = _ccLimpio(c);
+  _CB_PROPIOS.forEach(function(k){ delete o[k]; if(base && base[k] !== undefined && base[k] !== null) o[k] = base[k]; });
+  return o;
+}
+function _cbCopiar(otro, c){
+  var ref = _ccCol(otro, 'combos').doc(_ccId(c.nombre));
+  return window.__lrDB.runTransaction(function(tx){
+    return tx.get(ref).then(function(d){
+      if(d.exists){ tx.set(ref, _cbDatos(c, d.data())); }
+      else { var o = _cbDatos(c, null); if(c.activo === false) o.activo = false; tx.set(ref, o); }
+    });
+  });
+}
+function _cbRenombrar(otro, viejo, c, avisos){
+  var cc = _ccCol(otro, 'combos'), ic = _ccCol(otro, 'inventario');
+  var rv = cc.doc(_ccId(viejo)), rn = cc.doc(_ccId(c.nombre));
+  var iv = ic.doc(_ccId(stockKeyCombo(viejo))), inn = ic.doc(_ccId(stockKeyCombo(c.nombre)));
+  return window.__lrDB.runTransaction(function(tx){
+    return Promise.all([tx.get(rv), tx.get(rn), tx.get(iv), tx.get(inn)]).then(function(r){
+      if(r[1].exists){ tx.set(rn, _cbDatos(c, r[1].data())); return r[0].exists ? 'quedaViejo' : 'ok'; }
+      if(!r[0].exists){ var o = _cbDatos(c, null); if(c.activo === false) o.activo = false; tx.set(rn, o); return 'ok'; }
+      if(r[2].exists && r[3].exists) return 'dosFichas';
+      tx.set(rn, _cbDatos(c, r[0].data()));
+      tx.delete(rv);
+      if(r[2].exists){ tx.set(inn, Object.assign({}, r[2].data(), { nombre: stockKeyCombo(c.nombre) })); tx.delete(iv); }
+      return 'ok';
+    });
+  }).then(function(res){
+    if(res === 'dosFichas') avisos.push('Combo "'+viejo+'": en '+trNombreLocal(otro)+' ya había stock armado con los dos nombres, no se renombró allá');
+    else if(res === 'quedaViejo') avisos.push('Combo "'+viejo+'" sigue en '+trNombreLocal(otro)+' (allá ya existía "'+c.nombre+'")');
+  });
+}
+function _cbBorrar(otro, nombre, avisos){
+  var ref = _ccCol(otro, 'combos').doc(_ccId(nombre)), ir = _ccCol(otro, 'inventario').doc(_ccId(stockKeyCombo(nombre)));
+  return window.__lrDB.runTransaction(function(tx){
+    return Promise.all([tx.get(ref), tx.get(ir)]).then(function(r){
+      if(!r[0].exists) return 0;
+      var st = r[1].exists ? (Number((r[1].data() || {}).stock) || 0) : 0;
+      if(st !== 0) return st;
+      tx.delete(ref);
+      if(r[1].exists) tx.delete(ir);
+      return 0;
+    });
+  }).then(function(st){ if(st) avisos.push('Combo "'+nombre+'" sigue en '+trNombreLocal(otro)+' porque allá tiene '+st+' armado'+(st===1?'':'s')); });
+}
+window.__lrEspejoCombos = function(cambiados, bajas){
+  if(!window.__lrDB || !(window.__lrSync && window.__lrSync.combosListos)) return Promise.resolve();
+  if(cambiados.length > 100){ console.warn('Combos compartidos: '+cambiados.length+' juntos, no se copian (usar Igualar)'); return Promise.resolve(); }
+  var otro = trOtroLocal(), ren = window.__lrRenombresCombo || {}, avisos = [], viejos = {}, pasos = [];
+  cambiados.forEach(function(c){
+    if(!c || !c.nombre) return;
+    var viejo = ren[c.nombre];
+    if(viejo){ delete ren[c.nombre]; viejos[viejo] = true; pasos.push(function(){ return _cbRenombrar(otro, viejo, c, avisos); }); }
+    else pasos.push(function(){ return _cbCopiar(otro, c); });
+  });
+  bajas.forEach(function(n){ if(!viejos[n]) pasos.push(function(){ return _cbBorrar(otro, n, avisos); }); });
+  var cadena = Promise.resolve();
+  pasos.forEach(function(f){ cadena = cadena.then(f).catch(function(e){ console.error('Combos compartidos', e); avisos.push('No se pudo copiar un combo al otro local ('+((e && e.message) || e)+')'); }); });
+  return cadena.then(function(){ if(avisos.length && typeof showToast === 'function') showToast('🔗 '+avisos.join(' · '), true); return avisos; });
+};
+
 // ── IGUALAR LOS 2 LOCALES (una vez, con Limay Rock 1 de base) ──────────────
 // Lee los productos de los dos locales y muestra las diferencias. Al
 // confirmar: lo que está solo en un local se crea en el otro con stock 0, y lo
@@ -42471,9 +42552,9 @@ function _igCaja(html){
 function _igLeer(){
   var leer = function(l, n){ return _ccCol(l, n).get({source:'server'}); };
   var tiempo = new Promise(function(_, rej){ setTimeout(function(){ rej(new Error('La nube no respondió a tiempo')); }, 60000); });
-  return Promise.race([Promise.all([leer(1,'productos'), leer(2,'productos'), leer(1,'inventario'), leer(2,'inventario')]), tiempo]).then(function(r){
+  return Promise.race([Promise.all([leer(1,'productos'), leer(2,'productos'), leer(1,'inventario'), leer(2,'inventario'), leer(1,'combos'), leer(2,'combos')]), tiempo]).then(function(r){
     var m = function(s, k){ var o = {}; s.forEach(function(d){ var x = d.data(); if(x && x[k] != null) o[x[k]] = x; }); return o; };
-    return { p1: m(r[0], 'name'), p2: m(r[1], 'name'), i1: m(r[2], 'nombre'), i2: m(r[3], 'nombre') };
+    return { p1: m(r[0], 'name'), p2: m(r[1], 'name'), i1: m(r[2], 'nombre'), i2: m(r[3], 'nombre'), c1: m(r[4], 'nombre'), c2: m(r[5], 'nombre') };
   });
 }
 function _igPlan(d){
@@ -42503,6 +42584,14 @@ function _igPlan(d){
     if(q.codigo && cod1[q.codigo]){ if(!d.p2[cod1[q.codigo]]) return; plan.revisar.push('"'+n+'" (Limay 2) tiene el mismo código que "'+cod1[q.codigo]+'" (Limay 1)'); }
     else plan.a1.push(n);
   });
+  // Combos: los mismos en los dos (activo/pausado y orden son de cada local).
+  plan.cb2 = []; plan.cb1 = []; plan.cbCambia = [];
+  var c1 = d.c1 || {}, c2 = d.c2 || {};
+  Object.keys(c1).forEach(function(n){
+    if(!c2[n]) plan.cb2.push(n);
+    else if(stringifyOrdenadoCC(_cbDatos(c1[n], null)) !== stringifyOrdenadoCC(_cbDatos(c2[n], null))) plan.cbCambia.push(n);
+  });
+  Object.keys(c2).forEach(function(n){ if(!c1[n]) plan.cb1.push(n); });
   return plan;
 }
 function abrirIgualarLocales(){
@@ -42512,12 +42601,14 @@ function abrirIgualarLocales(){
     _ig = { d: d, plan: _igPlan(d) };
     var pl = _ig.plan;
     var lst = function(a, f){ return a.length ? '<div style="max-height:150px;overflow-y:auto;font-size:.72rem;color:var(--light);background:var(--dark);border-radius:6px;padding:6px 8px;margin-top:4px">'+a.map(function(x){ return '<div>'+_rvEsc(f ? f(x) : x)+'</div>'; }).join('')+'</div>' : ''; };
-    var nada = !pl.a2.length && !pl.a1.length && !pl.cambia.length;
+    var nada = !pl.a2.length && !pl.a1.length && !pl.cambia.length && !pl.cb2.length && !pl.cb1.length && !pl.cbCambia.length;
     _igCaja(
       '<div style="font-size:.75rem;color:var(--gray);margin:4px 0 12px">Base: <b style="color:var(--white)">LIMAY ROCK 1</b>. Todavía NO se cambió nada. El stock de los dos locales no se toca: los productos que se crean arrancan con stock 0.</div>'+
       '<div style="font-size:.8rem;color:var(--white);margin-top:8px">📥 Se crean en Limay 2 (stock 0): <b>'+pl.a2.length+'</b></div>'+lst(pl.a2)+
       '<div style="font-size:.8rem;color:var(--white);margin-top:10px">📥 Se crean en Limay 1 (stock 0): <b>'+pl.a1.length+'</b></div>'+lst(pl.a1)+
       '<div style="font-size:.8rem;color:var(--white);margin-top:10px">✏️ En Limay 2 quedan como en Limay 1: <b>'+pl.cambia.length+'</b></div>'+lst(pl.cambia, function(x){ return x.n+': '+x.dif; })+
+      '<div style="font-size:.8rem;color:var(--white);margin-top:10px">🎁 Combos que se crean en Limay 2: <b>'+pl.cb2.length+'</b> · en Limay 1: <b>'+pl.cb1.length+'</b> · que quedan como en Limay 1: <b>'+pl.cbCambia.length+'</b></div>'+lst(pl.cb2.concat(pl.cb1).concat(pl.cbCambia))+
+      '<div style="font-size:.68rem;color:var(--gray);margin-top:2px">Si un combo está activo o pausado lo decide cada local; eso no se cambia.</div>'+
       (pl.revisar.length ? '<div style="font-size:.8rem;color:var(--red);margin-top:10px">⚠ Para revisar a mano (no se tocan): <b>'+pl.revisar.length+'</b></div>'+lst(pl.revisar) : '')+
       (pl.sinSync ? '<div style="font-size:.7rem;color:var(--gray);margin-top:8px">'+pl.sinSync+' marcado'+(pl.sinSync===1?'':'s')+' "No sincronizar": se dejan como están.</div>' : '')+
       (nada ? '<div style="color:var(--green);font-size:.85rem;margin-top:14px">✅ Los dos locales ya tienen los mismos productos y precios.</div>' :
@@ -42535,6 +42626,9 @@ function confirmarIgualarLocales(){
   pl.a2.forEach(function(n){ ops.push([_ccCol(2,'productos').doc(_ccId(n)), _ccLimpio(d.p1[n])]); ops.push([_ccCol(2,'inventario').doc(_ccId(n)), { nombre: n, stock: firebase.firestore.FieldValue.increment(0) }, true]); });
   pl.a1.forEach(function(n){ ops.push([_ccCol(1,'productos').doc(_ccId(n)), _ccLimpio(d.p2[n])]); ops.push([_ccCol(1,'inventario').doc(_ccId(n)), { nombre: n, stock: firebase.firestore.FieldValue.increment(0) }, true]); });
   pl.cambia.forEach(function(x){ ops.push([_ccCol(2,'productos').doc(_ccId(x.n)), _ccLimpio(d.p1[x.n])]); });
+  pl.cb2.forEach(function(n){ var o = _cbDatos(d.c1[n], null); if(d.c1[n].activo === false) o.activo = false; ops.push([_ccCol(2,'combos').doc(_ccId(n)), o]); });
+  pl.cb1.forEach(function(n){ var o = _cbDatos(d.c2[n], null); if(d.c2[n].activo === false) o.activo = false; ops.push([_ccCol(1,'combos').doc(_ccId(n)), o]); });
+  pl.cbCambia.forEach(function(n){ ops.push([_ccCol(2,'combos').doc(_ccId(n)), _cbDatos(d.c1[n], d.c2[n])]); });
   _igCaja('<div style="color:var(--gray);padding:30px 0;text-align:center">⏳ Igualando ('+ops.length+' cambios)… no cierres esta pantalla.</div>');
   var lotes = [];
   for(var i = 0; i < ops.length; i += 400) lotes.push(ops.slice(i, i + 400));
@@ -42553,10 +42647,10 @@ function confirmarIgualarLocales(){
     [['i1','i1'],['i2','i2']].forEach(function(k){
       Object.keys(d[k[0]]).forEach(function(n){ var a = d[k[0]][n], b2 = d2[k[1]][n]; if(!b2 || Number(a.stock) !== Number(b2.stock)) tocados++; });
     });
-    var bien = !pl2.a2.length && !pl2.a1.length && !pl2.cambia.length;
+    var bien = !pl2.a2.length && !pl2.a1.length && !pl2.cambia.length && !pl2.cb2.length && !pl2.cb1.length && !pl2.cbCambia.length;
     _igCaja(
       '<div style="font-size:.85rem;color:'+(bien?'var(--green)':'var(--red)')+';margin:12px 0">'+(bien ? '✅ Listo: los dos locales tienen los mismos productos y precios.' : '⚠ Quedaron diferencias: '+(pl2.a2.length+pl2.a1.length+pl2.cambia.length)+'. Volvé a tocar Igualar.')+'</div>'+
-      '<div style="font-size:.75rem;color:var(--gray)">Creados en Limay 2: '+pl.a2.length+' · creados en Limay 1: '+pl.a1.length+' · actualizados en Limay 2: '+pl.cambia.length+'</div>'+
+      '<div style="font-size:.75rem;color:var(--gray)">Creados en Limay 2: '+pl.a2.length+' · creados en Limay 1: '+pl.a1.length+' · actualizados en Limay 2: '+pl.cambia.length+' · combos: '+(pl.cb2.length+pl.cb1.length+pl.cbCambia.length)+'</div>'+
       '<div style="font-size:.75rem;color:'+(tocados?'var(--red)':'var(--green)')+';margin-top:6px">'+(tocados ? '⚠ '+tocados+' stock'+(tocados===1?'':'s')+' cambiaron mientras tanto (puede ser una venta en curso): revisalos.' : '✓ Comprobado: ningún stock cambió.')+'</div>'+
       (pl2.revisar.length ? '<div style="font-size:.75rem;color:var(--red);margin-top:6px">⚠ Para revisar a mano: '+pl2.revisar.map(_rvEsc).join(' · ')+'</div>' : '')+
       '<button type="button" id="igListo" onclick="_rvCerrar(\'lrIgualarOv\')" style="width:100%;margin-top:14px;background:var(--green);color:var(--black);border:none;font-weight:700;'+_rvBtn+'">Listo</button>'
