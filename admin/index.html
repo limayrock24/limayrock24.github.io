@@ -45988,10 +45988,17 @@ function confirmarCierreMes() {
     // REINICIAR período: nueva fecha desde = hoy
     // Saldos iniciales = lo que ingresaste (o calculado si no ingresaste nada)
     var cfg = getLiquidezCfg();
+    // El saldo nuevo ya incluye todo lo anterior: se cuenta DESDE AHORA. Antes
+    // no se movía configTs y los cobros y pagos desde la configuración vieja
+    // se volvían a sumar arriba del saldo nuevo (Mercado Pago daba cualquier
+    // número, hasta negativo de millones).
+    var liqAhora = calcularLiquidez();
     cfg.periodoDesde = fechaLocalStr();
-    cfg.saldoLC = lcReal > 0 ? lcReal : (d.liq ? d.liq.lemonCash : 0);
-    cfg.saldoMP = mpReal > 0 ? mpReal : (d.liq ? d.liq.mercadoPago : 0);
-    // El efectivo no se resetea acá — se maneja por los turnos
+    cfg.saldoLC = lcReal > 0 ? lcReal : liqAhora.lemonCash;
+    cfg.saldoMP = mpReal > 0 ? mpReal : liqAhora.mercadoPago;
+    cfg.saldoEfecFuera = liqAhora.efectivoFuera;   // lo que está afuera sigue afuera
+    cfg.configTs = new Date().toISOString();
+    // El efectivo en caja no se resetea acá — se maneja por los turnos
     saveLiquidezCfg(cfg);
     document.getElementById('cierreMesModal').classList.remove('open');
     renderLiquidez();
