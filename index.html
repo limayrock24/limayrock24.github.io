@@ -9594,6 +9594,7 @@ function _doConfirmarVenta2SinCandado() {
   if(window.__lrFact){ var _fPed = window.__lrFact.pedidoParaVenta(venta); if(_fPed) venta.facturaPedido = _fPed; }
   VENTAS.push(venta);
   saveVentas(VENTAS, [venta.id]);
+  if(!mpPago && typeof mpVerificarDespues === 'function') mpVerificarDespues(venta);
   if(window.__lrFact) window.__lrFact.ventaGuardada(venta);
   // Republicar el estado del turno junto con la venta. Si por cualquier motivo
   // el registro del turno no llegó a la nube al abrirlo, se recompone acá: es
@@ -11675,6 +11676,7 @@ function _doConfirmarVentaSinCandado() {
   if(window.__lrFact){ var _fPed = window.__lrFact.pedidoParaVenta(venta); if(_fPed) venta.facturaPedido = _fPed; }
   VENTAS.push(venta);
   saveVentas(VENTAS, [venta.id]);
+  if(!mpPago && typeof mpVerificarDespues === 'function') mpVerificarDespues(venta);
   if(window.__lrFact) window.__lrFact.ventaGuardada(venta);
 
   // Registrar delivery por separado
@@ -13888,6 +13890,77 @@ function mpEsperaReintentar(){
   pintarMpEspera('esperando');
   mpEsperaConsultar();
 }
+// ── TRANSFERENCIA CONFIRMADA A MANO: SE SIGUE BUSCANDO EL PAGO ─────────────
+// Si el empleado confirmó la venta mirando el comprobante (antes de que Mercado
+// Pago avisara), la caja sigue preguntando en segundo plano unos minutos más.
+// Cuando el pago aparece, queda unido a esa venta y avisa "✅ Llegó…". Si no
+// aparece, avisa para revisar el comprobante. No cambia montos ni la venta:
+// solo le agrega el pago de Mercado Pago (igual que cuando se confirma sola).
+var MP_VERIF_KEY = 'lr_mp_verificar';
+var MP_VERIF_MAX_MS = 14 * 60000;   // la nube acepta pagos de hasta 15 min antes
+function _mpVerifLeer(){ try{ return JSON.parse(localStorage.getItem(MP_VERIF_KEY) || '[]') || []; }catch(e){ return []; } }
+function _mpVerifGuardar(l){ try{ localStorage.setItem(MP_VERIF_KEY, JSON.stringify(l)); }catch(e){} }
+function mpVerificarDespues(v){
+  try{
+    if(!v || !mpCuentaConectada()) return;
+    var monto = v.medio === 'Transferencia' ? (Number(v.total) || 0) : (v.medio === 'Mixto' && v.mixto ? (Number(v.mixto.transferencia) || 0) : 0);
+    if(!(monto > 0)) return;
+    var l = _mpVerifLeer().filter(function(x){ return x.id !== v.id; });
+    l.push({ id: v.id, monto: monto, en: Date.now() });
+    _mpVerifGuardar(l);
+    mpVerifProgramar(15000);
+  }catch(e){ console.warn('mpVerificarDespues', e); }
+}
+var _mpVerifTimer = null, _mpVerifCorriendo = false;
+function mpVerifProgramar(ms){ if(_mpVerifTimer) return; _mpVerifTimer = setTimeout(function(){ _mpVerifTimer = null; mpVerifRonda(); }, ms); }
+function _mpHora(ms){ return new Date(ms).toLocaleTimeString('es-AR', { hour:'2-digit', minute:'2-digit', hour12:false }); }
+function mpVerifRonda(){
+  if(_mpVerifCorriendo) return;
+  var l = _mpVerifLeer();
+  if(!l.length) return;
+  if(!window.firebase || !firebase.auth || !firebase.auth().currentUser){ mpVerifProgramar(20000); return; }
+  _mpVerifCorriendo = true;
+  var ahora = Date.now(), quedan = [], avisos = [];
+  var cadena = Promise.resolve();
+  l.forEach(function(x){
+    cadena = cadena.then(function(){
+      var v = (VENTAS || []).find(function(y){ return y.id === x.id; });
+      if(!v || v.anulada || v.mpPago) return;               // anulada o ya unida al pago
+      if(ahora - x.en > (window.__mpVerifMaxMs || MP_VERIF_MAX_MS)){
+        avisos.push('⚠ La transferencia de '+fmt(x.monto)+' (venta de las '+_mpHora(x.id)+') no apareció en Mercado Pago. Revisá el comprobante; también queda para revisar en el cierre.');
+        return;
+      }
+      var ref = 'venta-'+x.id;
+      return _mpLlamar('mpEsperarPago', { monto: x.monto, ref: ref, desde: x.id - 15*60000, local: window.__lrSucursal || 1, caja: cajaDe(v) }).then(function(d){
+        if(d && d.ok){
+          var v2 = (VENTAS || []).find(function(y){ return y.id === x.id; });
+          if(!v2 || v2.anulada || v2.mpPago){ if(!v2 || !v2.mpPago || v2.mpPago.id !== d.id) _mpLlamar('mpLiberarPago', { id: d.id, ref: ref }).catch(function(){}); return; }
+          v2.mpPago = { id: d.id, fecha: d.fecha, ref: ref, despues: true };
+          saveVentas(VENTAS, [v2.id]);
+          avisos.push('✅ Llegó a Mercado Pago la transferencia de '+fmt(x.monto)+' (venta de las '+_mpHora(x.id)+')');
+          return;
+        }
+        quedan.push(x);
+      }).catch(function(e){
+        var m = String((e && (e.code || e.message)) || '');
+        if(/permission|failed-precondition|not-found/i.test(m)) return;   // esta cuenta o local no consulta MP
+        quedan.push(x);
+      });
+    });
+  });
+  cadena.then(function(){
+    // Se vuelve a leer por si mientras tanto se agregó otra venta.
+    var ids = {}; l.forEach(function(x){ ids[x.id] = true; });
+    var nuevas = _mpVerifLeer().filter(function(x){ return !ids[x.id]; });
+    _mpVerifGuardar(quedan.concat(nuevas));
+    _mpVerifCorriendo = false;
+    avisos.forEach(function(t, i){ setTimeout(function(){ showToast(t, /^⚠/.test(t)); }, i * 4500); });
+    if(quedan.length || nuevas.length) mpVerifProgramar(20000);
+  });
+}
+// Al abrir la caja se retoma lo que había quedado pendiente.
+setTimeout(function(){ mpVerifProgramar(5000); }, 8000);
+
 // Al confirmar la venta: se queda con el pago recibido (si hubo) para guardarlo en la venta.
 function mpEsperaTomar(carrito){
   var e = _mpEspera; _mpEspera = null;
