@@ -7660,6 +7660,10 @@ body.night-on{background:#080005}
       <label>Nota (opcional)</label>
       <input type="text" id="prNota" placeholder="Ej: para cubrir pago a proveedores" style="width:100%;background:var(--dark);border:1.5px solid var(--border);border-radius:6px;padding:12px;color:var(--white);font-family:Barlow,sans-serif;font-size:.9rem;outline:none">
     </div>
+      <div class="arqueo-field" id="prCajaRow" style="margin-top:10px;display:none">
+        <label>¿De qué caja? (si es en efectivo)</label>
+        <select id="prCaja" style="width:100%;background:var(--dark);border:1.5px solid var(--border);border-radius:6px;padding:10px;color:var(--white);font-family:'Oswald',sans-serif;font-size:1rem"><option value="1">Caja 1</option><option value="2">Caja 2</option></select>
+      </div>
     <button class="arqueo-confirm" id="prConfirmarBtn" onclick="registrarPrestamo()" style="margin-top:14px;background:#1e90ff" disabled>✓ Registrar préstamo</button>
     <button onclick="cerrarPrestamoModal()" style="width:100%;background:none;border:1px solid var(--border);color:var(--gray);border-radius:8px;padding:10px;font-family:'Oswald',sans-serif;font-size:.8rem;cursor:pointer;margin-top:8px">Cancelar</button>
   </div>
@@ -7698,6 +7702,10 @@ body.night-on{background:#080005}
         <label>Nota (opcional)</label>
         <input type="text" id="dpNota" placeholder="Ej: le devolví a papá" style="width:100%;background:var(--dark);border:1.5px solid var(--border);border-radius:6px;padding:12px;color:var(--white);font-family:Barlow,sans-serif;font-size:.9rem;outline:none">
       </div>
+      <div class="arqueo-field" id="dpCajaRow" style="margin-top:10px;display:none">
+        <label>¿De qué caja? (si es en efectivo)</label>
+        <select id="dpCaja" style="width:100%;background:var(--dark);border:1.5px solid var(--border);border-radius:6px;padding:10px;color:var(--white);font-family:'Oswald',sans-serif;font-size:1rem"><option value="1">Caja 1</option><option value="2">Caja 2</option></select>
+      </div>
       <button class="arqueo-confirm" id="dpConfirmarBtn" onclick="registrarDevolucionPrestamo()" style="margin-top:14px" disabled>✓ Registrar devolución</button>
       <button onclick="volverListaDevolucion()" style="width:100%;background:none;border:1px solid var(--border);color:var(--gray);border-radius:8px;padding:10px;font-family:'Oswald',sans-serif;font-size:.8rem;cursor:pointer;margin-top:8px">← Elegir otro</button>
     </div>
@@ -7731,6 +7739,10 @@ body.night-on{background:#080005}
       <label>Nota (opcional)</label>
       <input type="text" id="pdNota" placeholder="Ej: para cubrir un gasto de CEFHAS" style="width:100%;background:var(--dark);border:1.5px solid var(--border);border-radius:6px;padding:12px;color:var(--white);font-family:Barlow,sans-serif;font-size:.9rem;outline:none">
     </div>
+      <div class="arqueo-field" id="pdCajaRow" style="margin-top:10px;display:none">
+        <label>¿De qué caja? (si es en efectivo)</label>
+        <select id="pdCaja" style="width:100%;background:var(--dark);border:1.5px solid var(--border);border-radius:6px;padding:10px;color:var(--white);font-family:'Oswald',sans-serif;font-size:1rem"><option value="1">Caja 1</option><option value="2">Caja 2</option></select>
+      </div>
     <button class="arqueo-confirm" id="pdConfirmarBtn" onclick="registrarPrestamoDado()" style="margin-top:14px;background:#E74C3C" disabled>✓ Registrar préstamo</button>
     <button onclick="cerrarPrestamoDadoModal()" style="width:100%;background:none;border:1px solid var(--border);color:var(--gray);border-radius:8px;padding:10px;font-family:'Oswald',sans-serif;font-size:.8rem;cursor:pointer;margin-top:8px">Cancelar</button>
   </div>
@@ -7766,6 +7778,10 @@ body.night-on{background:#080005}
       <div class="arqueo-field" style="margin-top:10px">
         <label>Nota (opcional)</label>
         <input type="text" id="drNota" placeholder="Ej: CEFHAS me devolvió" style="width:100%;background:var(--dark);border:1.5px solid var(--border);border-radius:6px;padding:12px;color:var(--white);font-family:Barlow,sans-serif;font-size:.9rem;outline:none">
+      </div>
+      <div class="arqueo-field" id="drCajaRow" style="margin-top:10px;display:none">
+        <label>¿De qué caja? (si es en efectivo)</label>
+        <select id="drCaja" style="width:100%;background:var(--dark);border:1.5px solid var(--border);border-radius:6px;padding:10px;color:var(--white);font-family:'Oswald',sans-serif;font-size:1rem"><option value="1">Caja 1</option><option value="2">Caja 2</option></select>
       </div>
       <button class="arqueo-confirm" id="drConfirmarBtn" onclick="registrarDevolucionRecibida()" style="margin-top:14px" disabled>✓ Registrar</button>
       <button onclick="volverListaDevolucionRecibida()" style="width:100%;background:none;border:1px solid var(--border);color:var(--gray);border-radius:8px;padding:10px;font-family:'Oswald',sans-serif;font-size:.8rem;cursor:pointer;margin-top:8px">← Elegir otro</button>
@@ -16093,6 +16109,7 @@ function getPrestamosPendiente() {
 
 var _prMedio = null;
 function abrirPrestamoModal() {
+  prepararSelectorCaja('pr');
   _prMedio = null;
   document.getElementById('prQuien').value = '';
   document.getElementById('prMonto').value = '';
@@ -16161,7 +16178,7 @@ function registrarPrestamo() {
 
   var prestamos = getPrestamos();
   prestamos.push({
-    id: Date.now(), fecha: new Date().toISOString(), tipo: 'prestamo',
+    id: Date.now(), fecha: new Date().toISOString(), tipo: 'prestamo', caja: cajaElegida('pr'),
     quien: quien, monto: monto, medio: _prMedio, nota: nota,
     empleado: currentEmp?currentEmp.nombre:'—'
   });
@@ -16226,6 +16243,7 @@ function getPrestamosPorCobrarPorQuien() {
 
 var _pdMedio = null;
 function abrirPrestamoDadoModal() {
+  prepararSelectorCaja('pd');
   _pdMedio = null;
   document.getElementById('pdQuien').value = '';
   document.getElementById('pdMonto').value = '';
@@ -16260,7 +16278,7 @@ function registrarPrestamoDado() {
 
   var prestamos = getPrestamos();
   prestamos.push({
-    id: Date.now(), fecha: new Date().toISOString(), tipo: 'prestamo-dado',
+    id: Date.now(), fecha: new Date().toISOString(), tipo: 'prestamo-dado', caja: cajaElegida('pd'),
     quien: quien, monto: monto, medio: _pdMedio, nota: nota,
     empleado: currentEmp?currentEmp.nombre:'—'
   });
@@ -16279,6 +16297,7 @@ function registrarPrestamoDado() {
 var _drMedio = null;
 var _drQuienSeleccionado = null;
 function abrirDevolucionRecibidaModal() {
+  prepararSelectorCaja('dr');
   var porQuien = getPrestamosPorCobrarPorQuien();
   var nombres = Object.keys(porQuien);
   if(!nombres.length){ showToast('No tenés préstamos dados pendientes de cobro',true); return; }
@@ -16364,7 +16383,7 @@ function registrarDevolucionRecibida() {
 
   var prestamos = getPrestamos();
   prestamos.push({
-    id: Date.now(), fecha: new Date().toISOString(), tipo: 'devolucion-recibida',
+    id: Date.now(), fecha: new Date().toISOString(), tipo: 'devolucion-recibida', caja: cajaElegida('dr'),
     quien: _drQuienSeleccionado, monto: monto, medio: _drMedio, nota: nota,
     empleado: currentEmp?currentEmp.nombre:'—'
   });
@@ -16454,6 +16473,7 @@ var _dpMedio = null;
 var _dpQuienSeleccionado = null;
 
 function abrirDevolucionPrestamoModal() {
+  prepararSelectorCaja('dp');
   var porQuien = getPrestamosPendientePorQuien();
   var nombres = Object.keys(porQuien);
   if(!nombres.length){ showToast('No hay préstamos pendientes de devolver',true); return; }
@@ -16602,7 +16622,7 @@ function registrarDevolucionPrestamo() {
 
   var prestamos = getPrestamos();
   prestamos.push({
-    id: Date.now(), fecha: new Date().toISOString(), tipo: 'devolucion',
+    id: Date.now(), fecha: new Date().toISOString(), tipo: 'devolucion', caja: cajaElegida('dp'),
     quien: _dpQuienSeleccionado, monto: monto, medio: _dpMedio, nota: nota,
     empleado: currentEmp?currentEmp.nombre:'—'
   });
@@ -41080,8 +41100,10 @@ function htmlPrioridadDelivery(repartidores){
 var L2_DATOS_PRUEBA = ['ventas', 'cierres', 'cierresMes', 'sesionesActivas', 'consumos', 'egresos', 'fiados',
   'consignaciones', 'delivery', 'prestamos', 'transferCuentas', 'cargasVirtuales', 'mensajesPunt', 'movimientos',
   'retirosCaja', 'clientes', 'sorteos', 'logCatalogo', 'stockAlerts', 'stockMovsHistorial', 'historialCambios', 'pedidosProveedor'];
+// Limay 2 ya está abierto al público: el botón "Reiniciar Limay 2 (borrar
+// datos de prueba)" se sacó para que nunca se pueda borrar algo real.
 (function(){
-  if(window.__lrSucursal !== 2 || typeof renderDashboard !== 'function') return;
+  if(true || window.__lrSucursal !== 2 || typeof renderDashboard !== 'function') return;
   var orig = renderDashboard;
   renderDashboard = function(){
     var r = orig.apply(this, arguments);
@@ -41108,6 +41130,7 @@ var _l2Rei = null;   // conteo previo: { cuenta: {coleccion: n}, traspasos: n }
 // Solo colecciones de Limay 2 ("l2_..."): nada de Limay 1 ni de lo compartido.
 function _l2Col(n){ return window.__lrColOriginal(window.__lrDB, 'l2_' + n); }
 function abrirReinicioL2(){
+  showToast('Limay 2 ya está abierto: el borrado de datos de prueba se sacó', true); return;
   if(window.__lrSucursal !== 2 || !window.__lrColOriginal) return;
   if(!esCuentaDueno()){ showToast('🔒 Reiniciar Limay 2 solo con tu cuenta de dueño', true); return; }
   var ov = document.getElementById('l2ReinicioOv');
