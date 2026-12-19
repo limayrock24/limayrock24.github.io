@@ -2289,22 +2289,27 @@ if(window.__lrSucursal === 2){
     var __promesas = [];
     var prev = window.__lrSync.ultimoPromosSnapshot || {};
     var vistos = {};
+    var _camb = [], _borr = [];   // para el otro local (promos compartidas)
     lista.forEach(function(p){
       try{
         var key = String(p.id);
         vistos[key] = true;
         var antes = prev[key];
         if(!antes || stringifyOrdenado(antes) !== stringifyOrdenado(p)){
+          if(!p.esCombo && p.id != null) _camb.push(JSON.parse(JSON.stringify(p)));
           __promesas.push(window.__lrDB.collection('promos').doc(idSeguro(key)).set(limpiarUndefined(p)));
         }
       }catch(e){ console.error('Error preparando promo', p && p.id, e); }
     });
     Object.keys(prev).forEach(function(key){
       if(!vistos[key]){
+        if(!(prev[key] && prev[key].esCombo)) _borr.push(key);
         __promesas.push(window.__lrDB.collection('promos').doc(idSeguro(key)).delete());
       }
     });
-      return Promise.all(__promesas);
+    var _tp = Promise.all(__promesas);
+    if(window.__lrEspejoSueltos && (_camb.length || _borr.length)) _tp.then(function(){ try{ window.__lrEspejoSueltos('promos', _camb, _borr); }catch(e){ console.error('Promos compartidas', e); } }, function(){});
+    return _tp;
   };
 
   // Historial de movimientos de stock (ingresos/egresos manuales, ajustes)
@@ -2397,22 +2402,27 @@ if(window.__lrSucursal === 2){
     var __promesas = [];
     var prev = window.__lrSync.ultimoItemsManualesSnapshot || {};
     var vistos = {};
+    var _camb = [], _borr = [];   // para el otro local (sueltos compartidos)
     lista.forEach(function(it){
       try{
         var key = String(it.id);
         vistos[key] = true;
         var antes = prev[key];
         if(!antes || stringifyOrdenado(antes) !== stringifyOrdenado(it)){
+          if(it.id != null) _camb.push(JSON.parse(JSON.stringify(it)));
           __promesas.push(window.__lrDB.collection('itemsManualesCatalogo').doc(idSeguro(key)).set(limpiarUndefined(it)));
         }
       }catch(e){ console.error('Error preparando item manual', it && it.id, e); }
     });
     Object.keys(prev).forEach(function(key){
       if(!vistos[key]){
+        _borr.push(key);
         __promesas.push(window.__lrDB.collection('itemsManualesCatalogo').doc(idSeguro(key)).delete());
       }
     });
-      return Promise.all(__promesas);
+    var _ts = Promise.all(__promesas);
+    if(window.__lrEspejoSueltos && (_camb.length || _borr.length)) _ts.then(function(){ try{ window.__lrEspejoSueltos('itemsManualesCatalogo', _camb, _borr); }catch(e){ console.error('Sueltos compartidos', e); } }, function(){});
+    return _ts;
   };
 
   // Configuración de liquidez (documento único)
@@ -42531,6 +42541,62 @@ window.__lrEspejoCombos = function(cambiados, bajas){
   return cadena.then(function(){ if(avisos.length && typeof showToast === 'function') showToast('🔗 '+avisos.join(' · '), true); return avisos; });
 };
 
+// ── SUELTOS Y PROMOS 🔥 COMPARTIDOS ENTRE LOS DOS LOCALES ──────────────────
+// Los productos sueltos (fiambrería, verdulería, pan…) y las promos sueltas
+// son los mismos en los dos locales: nombre, categoría, precio, costo. Lo que
+// es de cada local y NO se copia: si está activo/pausado y si está sin stock.
+var _SU_PROPIOS = { itemsManualesCatalogo: ['activo', 'sinStock', 'sinStockDesde', 'sinStockPor'], promos: ['activa', 'activo'] };
+function _suDatos(col, x, base){
+  var o = _ccLimpio(x);
+  (_SU_PROPIOS[col] || []).forEach(function(k){ delete o[k]; if(base && base[k] !== undefined && base[k] !== null) o[k] = base[k]; });
+  return o;
+}
+function _suNuevo(col, x){
+  var o = _suDatos(col, x, null);
+  if(col === 'promos'){ if(x.activa === false) o.activa = false; else o.activa = true; }
+  else { o.activo = (x.activo !== false); }
+  return o;
+}
+window.__lrEspejoSueltos = function(col, cambiados, borrados){
+  if(!window.__lrDB) return Promise.resolve();
+  var listo = col === 'promos' ? (window.__lrSync && window.__lrSync.promosListos) : (window.__lrSync && window.__lrSync.itemsManualesListos);
+  if(!listo) return Promise.resolve();
+  // Muchos juntos = una carga masiva o una lista que llegó incompleta: no se
+  // copian (para eso está Igualar). Se borra de a uno, como se hace a mano.
+  if(cambiados.length > 50 || borrados.length > 3){ console.warn('Sueltos/promos compartidos: cambio masivo, no se copia', col, cambiados.length, borrados.length); return Promise.resolve(); }
+  var otro = trOtroLocal(), c = _ccCol(otro, col), pasos = [], avisos = [];
+  cambiados.forEach(function(x){
+    pasos.push(function(){
+      var ref = c.doc(_ccId(String(x.id)));
+      return window.__lrDB.runTransaction(function(tx){
+        return tx.get(ref).then(function(d){ tx.set(ref, d.exists ? _suDatos(col, x, d.data()) : _suNuevo(col, x)); });
+      });
+    });
+  });
+  borrados.forEach(function(id){ pasos.push(function(){ return c.doc(_ccId(String(id))).delete(); }); });
+  var cadena = Promise.resolve();
+  pasos.forEach(function(f){ cadena = cadena.then(f).catch(function(e){ console.error('Sueltos/promos compartidos', e); avisos.push('No se pudo copiar un cambio al otro local ('+((e && e.message) || e)+')'); }); });
+  return cadena.then(function(){ if(avisos.length && typeof showToast === 'function') showToast('🔗 '+avisos.join(' · '), true); });
+};
+// Para Igualar: compara por id y, si no, por nombre (un suelto cargado a mano
+// en los dos locales tiene distinto id).
+function _suNorm(n){ return String(n||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim(); }
+function _suPlan(col, l1, l2){
+  var plan = { a2: [], a1: [], cambia: [], reid: [] };
+  var porNombre2 = {}, usados2 = {};
+  Object.keys(l2).forEach(function(id){ var x = l2[id]; porNombre2[_suNorm(x.nombre || '')] = id; });
+  Object.keys(l1).forEach(function(id){
+    var x = l1[id], y = l2[id], id2 = id;
+    if(!y){ var k = porNombre2[_suNorm(x.nombre || '')]; if(k && !l1[k]){ y = l2[k]; id2 = k; } }
+    if(!y){ plan.a2.push(id); return; }
+    usados2[id2] = true;
+    if(id2 !== id) plan.reid.push({ id: id, viejo: id2 });
+    else if(stringifyOrdenadoCC(_suDatos(col, x, null)) !== stringifyOrdenadoCC(_suDatos(col, y, null))) plan.cambia.push(id);
+  });
+  Object.keys(l2).forEach(function(id){ if(!usados2[id] && !l1[id]) plan.a1.push(id); });
+  return plan;
+}
+
 // ── IGUALAR LOS 2 LOCALES (una vez, con Limay Rock 1 de base) ──────────────
 // Lee los productos de los dos locales y muestra las diferencias. Al
 // confirmar: lo que está solo en un local se crea en el otro con stock 0, y lo
@@ -42552,9 +42618,11 @@ function _igCaja(html){
 function _igLeer(){
   var leer = function(l, n){ return _ccCol(l, n).get({source:'server'}); };
   var tiempo = new Promise(function(_, rej){ setTimeout(function(){ rej(new Error('La nube no respondió a tiempo')); }, 60000); });
-  return Promise.race([Promise.all([leer(1,'productos'), leer(2,'productos'), leer(1,'inventario'), leer(2,'inventario'), leer(1,'combos'), leer(2,'combos')]), tiempo]).then(function(r){
+  return Promise.race([Promise.all([leer(1,'productos'), leer(2,'productos'), leer(1,'inventario'), leer(2,'inventario'), leer(1,'combos'), leer(2,'combos'), leer(1,'itemsManualesCatalogo'), leer(2,'itemsManualesCatalogo'), leer(1,'promos'), leer(2,'promos')]), tiempo]).then(function(r){
     var m = function(s, k){ var o = {}; s.forEach(function(d){ var x = d.data(); if(x && x[k] != null) o[x[k]] = x; }); return o; };
-    return { p1: m(r[0], 'name'), p2: m(r[1], 'name'), i1: m(r[2], 'nombre'), i2: m(r[3], 'nombre'), c1: m(r[4], 'nombre'), c2: m(r[5], 'nombre') };
+    var mp = function(s){ var o = {}; s.forEach(function(d){ var x = d.data(); if(x && x.id != null && !x.esCombo && x.tipoImperdible !== 'grupo') o[String(x.id)] = x; }); return o; };
+    return { p1: m(r[0], 'name'), p2: m(r[1], 'name'), i1: m(r[2], 'nombre'), i2: m(r[3], 'nombre'), c1: m(r[4], 'nombre'), c2: m(r[5], 'nombre'),
+             s1: mp(r[6]), s2: mp(r[7]), r1: mp(r[8]), r2: mp(r[9]) };
   });
 }
 function _igPlan(d){
@@ -42592,6 +42660,8 @@ function _igPlan(d){
     else if(stringifyOrdenadoCC(_cbDatos(c1[n], null)) !== stringifyOrdenadoCC(_cbDatos(c2[n], null))) plan.cbCambia.push(n);
   });
   Object.keys(c2).forEach(function(n){ if(!c1[n]) plan.cb1.push(n); });
+  plan.su = _suPlan('itemsManualesCatalogo', d.s1 || {}, d.s2 || {});
+  plan.pr = _suPlan('promos', d.r1 || {}, d.r2 || {});
   return plan;
 }
 function abrirIgualarLocales(){
@@ -42601,7 +42671,9 @@ function abrirIgualarLocales(){
     _ig = { d: d, plan: _igPlan(d) };
     var pl = _ig.plan;
     var lst = function(a, f){ return a.length ? '<div style="max-height:150px;overflow-y:auto;font-size:.72rem;color:var(--light);background:var(--dark);border-radius:6px;padding:6px 8px;margin-top:4px">'+a.map(function(x){ return '<div>'+_rvEsc(f ? f(x) : x)+'</div>'; }).join('')+'</div>' : ''; };
-    var nada = !pl.a2.length && !pl.a1.length && !pl.cambia.length && !pl.cb2.length && !pl.cb1.length && !pl.cbCambia.length;
+    var _nSu = function(p){ return p.a2.length + p.a1.length + p.cambia.length + p.reid.length; };
+    var nada = !pl.a2.length && !pl.a1.length && !pl.cambia.length && !pl.cb2.length && !pl.cb1.length && !pl.cbCambia.length && !_nSu(pl.su) && !_nSu(pl.pr);
+    var _nomSu = function(p, a, b){ return p.a2.map(function(id){ return a[id].nombre; }).concat(p.a1.map(function(id){ return b[id].nombre; })).concat(p.cambia.concat(p.reid.map(function(x){ return x.id; })).map(function(id){ return a[id].nombre; })); };
     _igCaja(
       '<div style="font-size:.75rem;color:var(--gray);margin:4px 0 12px">Base: <b style="color:var(--white)">LIMAY ROCK 1</b>. Todavía NO se cambió nada. El stock de los dos locales no se toca: los productos que se crean arrancan con stock 0.</div>'+
       '<div style="font-size:.8rem;color:var(--white);margin-top:8px">📥 Se crean en Limay 2 (stock 0): <b>'+pl.a2.length+'</b></div>'+lst(pl.a2)+
@@ -42609,6 +42681,8 @@ function abrirIgualarLocales(){
       '<div style="font-size:.8rem;color:var(--white);margin-top:10px">✏️ En Limay 2 quedan como en Limay 1: <b>'+pl.cambia.length+'</b></div>'+lst(pl.cambia, function(x){ return x.n+': '+x.dif; })+
       '<div style="font-size:.8rem;color:var(--white);margin-top:10px">🎁 Combos que se crean en Limay 2: <b>'+pl.cb2.length+'</b> · en Limay 1: <b>'+pl.cb1.length+'</b> · que quedan como en Limay 1: <b>'+pl.cbCambia.length+'</b></div>'+lst(pl.cb2.concat(pl.cb1).concat(pl.cbCambia))+
       '<div style="font-size:.68rem;color:var(--gray);margin-top:2px">Si un combo está activo o pausado lo decide cada local; eso no se cambia.</div>'+
+      '<div style="font-size:.8rem;color:var(--white);margin-top:10px">🥩 Sueltos que se crean en Limay 2: <b>'+pl.su.a2.length+'</b> · en Limay 1: <b>'+pl.su.a1.length+'</b> · que quedan como en Limay 1: <b>'+(pl.su.cambia.length+pl.su.reid.length)+'</b></div>'+lst(_nomSu(pl.su, d.s1, d.s2))+
+      '<div style="font-size:.8rem;color:var(--white);margin-top:10px">🔥 Promos que se crean en Limay 2: <b>'+pl.pr.a2.length+'</b> · en Limay 1: <b>'+pl.pr.a1.length+'</b> · que quedan como en Limay 1: <b>'+(pl.pr.cambia.length+pl.pr.reid.length)+'</b></div>'+lst(_nomSu(pl.pr, d.r1, d.r2))+
       (pl.revisar.length ? '<div style="font-size:.8rem;color:var(--red);margin-top:10px">⚠ Para revisar a mano (no se tocan): <b>'+pl.revisar.length+'</b></div>'+lst(pl.revisar) : '')+
       (pl.sinSync ? '<div style="font-size:.7rem;color:var(--gray);margin-top:8px">'+pl.sinSync+' marcado'+(pl.sinSync===1?'':'s')+' "No sincronizar": se dejan como están.</div>' : '')+
       (nada ? '<div style="color:var(--green);font-size:.85rem;margin-top:14px">✅ Los dos locales ya tienen los mismos productos y precios.</div>' :
@@ -42629,6 +42703,15 @@ function confirmarIgualarLocales(){
   pl.cb2.forEach(function(n){ var o = _cbDatos(d.c1[n], null); if(d.c1[n].activo === false) o.activo = false; ops.push([_ccCol(2,'combos').doc(_ccId(n)), o]); });
   pl.cb1.forEach(function(n){ var o = _cbDatos(d.c2[n], null); if(d.c2[n].activo === false) o.activo = false; ops.push([_ccCol(1,'combos').doc(_ccId(n)), o]); });
   pl.cbCambia.forEach(function(n){ ops.push([_ccCol(2,'combos').doc(_ccId(n)), _cbDatos(d.c1[n], d.c2[n])]); });
+  [['itemsManualesCatalogo', pl.su, d.s1, d.s2], ['promos', pl.pr, d.r1, d.r2]].forEach(function(q){
+    var col = q[0], p = q[1], a = q[2], b = q[3];
+    p.a2.forEach(function(id){ ops.push([_ccCol(2,col).doc(_ccId(id)), _suNuevo(col, a[id])]); });
+    p.a1.forEach(function(id){ ops.push([_ccCol(1,col).doc(_ccId(id)), _suNuevo(col, b[id])]); });
+    p.cambia.forEach(function(id){ ops.push([_ccCol(2,col).doc(_ccId(id)), _suDatos(col, a[id], b[id])]); });
+    // Mismo suelto con distinto id en cada local: en Limay 2 pasa a tener el
+    // id de Limay 1 (conserva su activo / sin stock).
+    p.reid.forEach(function(x){ ops.push([_ccCol(2,col).doc(_ccId(x.id)), _suDatos(col, a[x.id], b[x.viejo])]); ops.push([_ccCol(2,col).doc(_ccId(x.viejo)), null, 'borrar']); });
+  });
   _igCaja('<div style="color:var(--gray);padding:30px 0;text-align:center">⏳ Igualando ('+ops.length+' cambios)… no cierres esta pantalla.</div>');
   var lotes = [];
   for(var i = 0; i < ops.length; i += 400) lotes.push(ops.slice(i, i + 400));
@@ -42636,7 +42719,7 @@ function confirmarIgualarLocales(){
   lotes.forEach(function(l){
     cadena = cadena.then(function(){
       var b = window.__lrDB.batch();
-      l.forEach(function(o){ if(o[2]) b.set(o[0], o[1], { merge: true }); else b.set(o[0], o[1]); });
+      l.forEach(function(o){ if(o[2] === 'borrar') b.delete(o[0]); else if(o[2]) b.set(o[0], o[1], { merge: true }); else b.set(o[0], o[1]); });
       return b.commit();
     });
   });
@@ -42647,10 +42730,11 @@ function confirmarIgualarLocales(){
     [['i1','i1'],['i2','i2']].forEach(function(k){
       Object.keys(d[k[0]]).forEach(function(n){ var a = d[k[0]][n], b2 = d2[k[1]][n]; if(!b2 || Number(a.stock) !== Number(b2.stock)) tocados++; });
     });
-    var bien = !pl2.a2.length && !pl2.a1.length && !pl2.cambia.length && !pl2.cb2.length && !pl2.cb1.length && !pl2.cbCambia.length;
+    var _n2 = function(p){ return p.a2.length + p.a1.length + p.cambia.length + p.reid.length; };
+    var bien = !pl2.a2.length && !pl2.a1.length && !pl2.cambia.length && !pl2.cb2.length && !pl2.cb1.length && !pl2.cbCambia.length && !_n2(pl2.su) && !_n2(pl2.pr);
     _igCaja(
       '<div style="font-size:.85rem;color:'+(bien?'var(--green)':'var(--red)')+';margin:12px 0">'+(bien ? '✅ Listo: los dos locales tienen los mismos productos y precios.' : '⚠ Quedaron diferencias: '+(pl2.a2.length+pl2.a1.length+pl2.cambia.length)+'. Volvé a tocar Igualar.')+'</div>'+
-      '<div style="font-size:.75rem;color:var(--gray)">Creados en Limay 2: '+pl.a2.length+' · creados en Limay 1: '+pl.a1.length+' · actualizados en Limay 2: '+pl.cambia.length+' · combos: '+(pl.cb2.length+pl.cb1.length+pl.cbCambia.length)+'</div>'+
+      '<div style="font-size:.75rem;color:var(--gray)">Creados en Limay 2: '+pl.a2.length+' · creados en Limay 1: '+pl.a1.length+' · actualizados en Limay 2: '+pl.cambia.length+' · combos: '+(pl.cb2.length+pl.cb1.length+pl.cbCambia.length)+' · sueltos: '+(pl.su.a2.length+pl.su.a1.length+pl.su.cambia.length+pl.su.reid.length)+' · promos: '+(pl.pr.a2.length+pl.pr.a1.length+pl.pr.cambia.length+pl.pr.reid.length)+'</div>'+
       '<div style="font-size:.75rem;color:'+(tocados?'var(--red)':'var(--green)')+';margin-top:6px">'+(tocados ? '⚠ '+tocados+' stock'+(tocados===1?'':'s')+' cambiaron mientras tanto (puede ser una venta en curso): revisalos.' : '✓ Comprobado: ningún stock cambió.')+'</div>'+
       (pl2.revisar.length ? '<div style="font-size:.75rem;color:var(--red);margin-top:6px">⚠ Para revisar a mano: '+pl2.revisar.map(_rvEsc).join(' · ')+'</div>' : '')+
       '<button type="button" id="igListo" onclick="_rvCerrar(\'lrIgualarOv\')" style="width:100%;margin-top:14px;background:var(--green);color:var(--black);border:none;font-weight:700;'+_rvBtn+'">Listo</button>'
