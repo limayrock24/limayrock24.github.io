@@ -2428,8 +2428,12 @@ if(window.__lrSucursal === 2){
   };
 
   // Configuración de liquidez (documento único)
-  window.__lrDB.collection(window.__lrCOL.config).doc('liquidez').onSnapshot(function(doc){
+  window.__lrDB.collection(window.__lrCOL.config).doc('liquidez').onSnapshot({ includeMetadataChanges: true }, function(doc){
     window.__lrLiquidezCfgCache = doc.exists ? doc.data() : null;
+    // Si el equipo no tenía la configuración guardada (recién instalado), lo
+    // primero que llega es "no existe" desde la memoria del equipo: el saldo
+    // se muestra recién cuando confirma la nube.
+    window.__lrLiquidezDeNube = doc.exists || !(doc.metadata && doc.metadata.fromCache);
     window.__lrSync.liquidezListos = true;
     ocultarCargaSiListo();
   }, function(err){ console.error('Error sincronizando liquidez:', err); window.__lrSync.liquidezListos = true; ocultarCargaSiListo(); });
@@ -29893,7 +29897,7 @@ function renderDashboard() {
         '</div>'+
         '<div style="background:var(--dark);border-radius:6px;padding:8px 10px;text-align:center;border:1px solid var(--border)">'+
           '<div style="font-size:.62rem;color:var(--gray);text-transform:uppercase;letter-spacing:1px">🏦 Total</div>'+
-          (esEquipoDueno() ? '<div style="font-family:Oswald,sans-serif;font-size:1rem;color:var(--white);font-weight:700">'+fmt(totalLiqVivo)+'</div>'
+          (esEquipoDueno() ? (liqVivo.mpIncompleto ? '<div style="font-size:.7rem;color:var(--gold);margin-top:3px">⏳ calculando…</div>' : '<div style="font-family:Oswald,sans-serif;font-size:1rem;color:var(--white);font-weight:700">'+fmt(totalLiqVivo)+'</div>')
             : '<div style="font-size:.66rem;color:var(--gray);margin-top:3px">🔒</div>')+
         '</div>'+
       '</div>';
@@ -45575,7 +45579,12 @@ function calcularLiquidez(cajaPedida) {
   // Admin liviano (solo los últimos 45 días de ventas): lo de antes, desde
   // la última configuración de saldos, se suma con el total que se trajo
   // aparte (ver ventasViejasParaLiquidez). Mientras no llega, se marca.
-  var _mpIncompleto = false;
+  // Mientras no llegaron de la nube la configuración de saldos, los egresos y
+  // las ventas, el número sale mal (sin la fecha de la última configuración
+  // cuenta desde el principio y daba millones en negativo): se muestra
+  // "calculando…" hasta que esté todo.
+  var _s = window.__lrSync || {};
+  var _mpIncompleto = !(_s.liquidezListos && window.__lrLiquidezDeNube && _s.egresosListos && _s.ventasListos);
   if(!window.__lrHistorialCompleto && window.__lrVentanaDesde && desdeTs.getTime() < window.__lrVentanaDesde){
     var _g = ventasViejasParaLiquidez(desdeTs.getTime());
     if(_g){
@@ -45684,9 +45693,9 @@ function renderLiquidez() {
       (liq.efectivoPorCaja ? 'Caja 1: '+fmt(liq.efectivoPorCaja[1])+' · Caja 2: '+fmt(liq.efectivoPorCaja[2])+'<br>' : '')+
       'Fuera del local: '+fmt(liq.efectivoFuera), liq.efectivoCaja>=0?'var(--green)':'var(--red)') +
     (esEquipoDueno()
-      ? liquidezCard('💳','Mercado Pago', fmt(liq.mercadoPago),
-          'Transferencias + Posnet neto s/comisión '+(liq.comisionMP)+'%', '#1e90ff') +
-        liquidezCard('🏦','Total del local', fmt(total),
+      ? liquidezCard('💳','Mercado Pago', liq.mpIncompleto ? '⏳' : fmt(liq.mercadoPago),
+          liq.mpIncompleto ? 'Calculando… (todavía llegan datos de la nube)' : 'Transferencias + Posnet neto s/comisión '+(liq.comisionMP)+'%', '#1e90ff') +
+        liquidezCard('🏦','Total del local', liq.mpIncompleto ? '⏳' : fmt(total),
           'Efectivo + Fuera + Mercado Pago', 'var(--white)')
       : liquidezCard('💳','Mercado Pago', '🔒', 'Completo solo en el equipo del dueño', 'var(--gray)'));
 
