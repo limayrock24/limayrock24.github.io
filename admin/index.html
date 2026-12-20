@@ -42275,6 +42275,149 @@ function pintarConsumosDosCaja(){
   };
 })();
 
+// ── DINERO → RENTABILIDAD: VER LOS DOS / LOCAL 1 / LOCAL 2 (solo visualización) ──
+// Es la misma cuenta del Balance mensual (Sucursal 1, Sucursal 2 y Total):
+// las ventas de cada local y los pagos de los dos, con los gastos compartidos
+// repartidos. Cada local entrega sus datos ya cargados; el admin del dueño
+// hace la cuenta. No guarda nada.
+window.__lrRentInsumos = function(o){
+  var L = localActual(), r = { local: L };
+  var s = window.__lrSync || {};
+  r.listo = !!(window.__lrCargaCompleta && window.__lrCargaCompleta() && esEquipoDueno() && window.__lrEgDetListo && s.cierresListos);
+  if(!r.listo) return r;
+  var rg = o.exacto ? null : { d0: new Date(o.d0), d1: new Date(o.d1) };
+  var R = rg || _balRango(o.mes), t0 = R.d0.getTime(), t1 = R.d1.getTime();
+  if(!window.__lrHistorialCompleto && window.__lrVentanaDesde && t0 < window.__lrVentanaDesde) r.incompleto = true;
+  r.ventas = _balCalcular(L, o.mes, [VENTAS, getFiados(), [], getCargasVirtualesTodas()], rg);
+  r.pool = getEgresos().map(function(e){ return { e: e, det: detDeEgreso(e), L: L }; });
+  r.cierres = getCierres().filter(function(c){ var t = new Date(c.fecha).getTime(); return t >= t0 && t <= t1; });
+  return JSON.parse(JSON.stringify(r));   // datos sueltos, sin nada atado a esta ventana
+};
+var _rd = { ver: null, timer: null };
+function _rdVer(){
+  if(_rd.ver) return _rd.ver;
+  try{ _rd.ver = sessionStorage.getItem('lr_rent_ver') || 'dos'; }catch(e){ _rd.ver = 'dos'; }
+  return _rd.ver;
+}
+function elegirVerRent(v){ _rd.ver = v; try{ sessionStorage.setItem('lr_rent_ver', v); }catch(e){} renderRentabilidad(); }
+function _rdInsumos(n, o){
+  try{
+    if(n === localActual()) return window.__lrRentInsumos(o);
+    var w = _i2Frame().contentWindow;
+    return (w && w.__lrRentInsumos) ? w.__lrRentInsumos(o) : { local: n, listo: false };
+  }catch(e){ return { local: n, listo: false, error: (e && e.message) || String(e) }; }
+}
+// El balance de los dos locales para el período elegido en Rentabilidad.
+function _rdBalance(){
+  var p = _periodoCurrent, mes, rg = null;
+  if(periodoEsMes(p)) mes = p === 'mes' ? fechaLocalStr(new Date()).slice(0,7) : p.slice(4);
+  else { var fr = getFechasRango(p); rg = { d0: fr.desde, d1: fr.hasta }; mes = fechaLocalStr(fr.hasta).slice(0,7); }
+  var o = { mes: mes, exacto: !rg, d0: rg ? rg.d0.toISOString() : null, d1: rg ? rg.d1.toISOString() : null };
+  var I = [1, 2].map(function(n){ return _rdInsumos(n, o); });
+  var faltan = I.filter(function(x){ return !x.listo; });
+  if(faltan.length) return { cargando: faltan.map(function(x){ return 'Local '+x.local; }) };
+  var b = _balCalcularTodo(mes, { 1: I[0].ventas, 2: I[1].ventas }, I[0].pool.concat(I[1].pool), { 1: I[0].cierres, 2: I[1].cierres }, rg);
+  return { b: b, exacto: !rg, mes: mes, incompleto: I.filter(function(x){ return x.incompleto; }).map(function(x){ return x.local; }) };
+}
+// Los números de una columna del balance (0 = Local 1, 1 = Local 2, 2 = los dos).
+function _rdNumeros(b, i){
+  var c = b.cols[i], r = c.res, v = b.ventas[i];
+  var vars = _rentSuma(_rentVariables(c, r)), fijos = _rentSuma(_rentFijos(c, r));
+  var salio = c.items.reduce(function(s, it){ return s + (Number(it.monto) || 0); }, 0);
+  return { ventas: r.ventas, costo: v.costo, sinCosto: r.ventas - v.costo - r.margen, margen: r.margen, otrosIng: r.otrosIng, vars: vars, fijos: fijos,
+    gan: r.resOp, creditos: r.creditos, inversion: r.inversion, disponible: r.disponible, entro: r.plataVentas + r.otrosIng, salio: salio,
+    pendTotal: r.pendTotal, nSinClasif: c.nSinClasif, ticket: null };
+}
+function pintarRentDos(){
+  if(!_i2EsAdminDueno() || !esEquipoDueno()) return;
+  var pane = document.getElementById('pane-rentabilidad'), pri = document.getElementById('rentPrincipal'), plata = document.getElementById('rentPlata');
+  if(!pane || !pri || !plata) return;
+  var aca = localActual(), ver = _rdVer();
+  var sel = document.getElementById('rentLocalSel');
+  if(!sel){ sel = document.createElement('div'); sel.id = 'rentLocalSel'; pane.insertBefore(sel, pane.firstChild); }
+  var bt = function(v, t, c){ var on = ver === v; return '<button onclick="elegirVerRent(\''+v+'\')" style="background:'+(on ? 'rgba(46,204,113,.12)' : 'var(--dark)')+';border:2px solid '+(on ? c : 'var(--border)')+';color:'+c+';border-radius:6px;padding:6px 14px;font-family:Oswald,sans-serif;font-size:.8rem;letter-spacing:1px;cursor:pointer;font-weight:'+(on ? '700' : '400')+'">'+t+'</button>'; };
+  sel.innerHTML = '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 10px;padding:8px;border:1px dashed rgba(46,204,113,.5);border-radius:8px">'+
+    '<span style="font-family:Oswald,sans-serif;font-size:.7rem;letter-spacing:2px;color:var(--gray);margin-right:4px">VER:</span>'+
+    bt('dos', '📊 LOS DOS', 'var(--green)')+bt('1', '🏪 LOCAL 1', '#F4B400')+bt('2', '🏪 LOCAL 2', '#38bdf8')+'</div>';
+  var box = document.getElementById('rentDosBox');
+  if(!box){ box = document.createElement('div'); box.id = 'rentDosBox'; pri.insertBefore(box, plata); }
+  var propio = (ver === String(aca));
+  // Se ocultan: lo propio de Rentabilidad (menos los períodos) y las secciones
+  // de abajo, que trabajan sobre un solo local.
+  var ocultar = [];
+  Array.prototype.slice.call(pri.children).forEach(function(el, i){ if(i >= 2 && el !== box) ocultar.push(el); });
+  Array.prototype.slice.call(pane.children).forEach(function(el){ if(el !== sel && el !== pri && el.id !== 'rentAvisoDueno') ocultar.push(el); });
+  ocultar.forEach(function(el){
+    if(propio){ if(el.hasAttribute('data-rd-oculto')){ el.style.display = el.getAttribute('data-rd-oculto'); el.removeAttribute('data-rd-oculto'); } }
+    else { if(!el.hasAttribute('data-rd-oculto')) el.setAttribute('data-rd-oculto', el.style.display || ''); el.style.display = 'none'; }
+  });
+  clearInterval(_rd.timer);
+  if(propio){ box.style.display = 'none'; box.innerHTML = ''; return; }
+  box.style.display = '';
+  _rd.timer = setInterval(function(){ var p = document.getElementById('pane-rentabilidad'); if(p && p.classList.contains('active') && !document.hidden) pintarRentDosCaja(); else clearInterval(_rd.timer); }, 30000);
+  pintarRentDosCaja();
+}
+function pintarRentDosCaja(){
+  var box = document.getElementById('rentDosBox'); if(!box) return;
+  var ver = _rdVer(), x;
+  try{ x = _rdBalance(); }catch(e){ console.error('Rentabilidad de los dos', e); box.innerHTML = '<div style="color:var(--red);padding:14px;font-size:.8rem">⚠ No se pudo hacer la cuenta de los dos locales. Elegí LOCAL 1 o LOCAL 2.</div>'; return; }
+  if(x.cargando){ box.innerHTML = '<div style="color:var(--gray);padding:20px;text-align:center">⏳ Cargando '+x.cargando.join(' y ')+'…</div>'; return; }
+  var cols = ver === 'dos' ? [0, 1, 2] : [Number(ver) - 1];
+  var N = cols.map(function(i){ return _rdNumeros(x.b, i); });
+  var C = ['#F4B400', '#38bdf8', 'var(--green)'], T = ['LOCAL 1', 'LOCAL 2', 'LOS DOS'];
+  var $ = function(n){ return fmt(Math.round(Number(n) || 0)); };
+  var col = function(n){ return n >= 0 ? 'var(--green)' : 'var(--red)'; };
+  var titPer = x.exacto ? _balNombreMes(x.mes) : 'el período elegido';
+  var h = '<div style="font-family:Oswald,sans-serif;font-size:.7rem;letter-spacing:2px;color:var(--gold);margin:0 0 4px;text-transform:uppercase">📊 Estado de resultados · '+escBaja(titPer)+(ver === 'dos' ? ' · los dos locales' : ' · Local '+ver)+'</div>'+
+    '<div style="font-size:.68rem;color:var(--gray);margin-bottom:8px;line-height:1.45">'+(x.exacto ? 'Mismos números que el Balance mensual (con los gastos compartidos repartidos entre los dos locales).'+(x.b.ventas[2].enCurso ? ' Mes en curso: van '+x.b.ventas[2].diasTrans+' de '+x.b.ventas[2].diasMes+' días.' : '')
+      : 'Aproximado: cada pago cuenta el día que se pagó. Para el número oficial elegí un mes.')+'</div>';
+  x.incompleto.forEach(function(n){ h += '<div style="background:rgba(245,194,0,.1);border:1px solid var(--gold);border-radius:6px;padding:7px 10px;margin-bottom:8px;font-size:.75rem;color:var(--gold)">⚠ Local '+n+': este período es más viejo que lo que tiene cargado el admin. Para verlo completo entrá a LOCAL '+n+' y tocá "Traer todo el historial".</div>'; });
+  var sinClf = x.b.cols[2].nSinClasif;
+  if(sinClf) h += '<div style="margin-bottom:8px;padding:8px 12px;border:1px solid #e74c3c;border-radius:6px;font-size:.72rem;color:#e74c3c;font-weight:700">⚠ Hay '+sinClf+' pago'+(sinClf === 1 ? '' : 's')+' sin clasificar: la cuenta es provisoria hasta clasificarlos (Egresos de cada local).</div>';
+  // Tabla: una fila por concepto, una columna por local.
+  var th = '<tr><th style="text-align:left;padding:7px 8px;font-family:Oswald,sans-serif;font-size:.62rem;letter-spacing:2px;color:var(--gray);font-weight:400"></th>'+
+    cols.map(function(i){ return '<th style="text-align:right;padding:7px 8px;font-family:Oswald,sans-serif;font-size:.68rem;letter-spacing:2px;color:'+C[i]+'">'+T[i]+'</th>'; }).join('')+'</tr>';
+  var fila = function(signo, tit, k, opt){
+    opt = opt || {};
+    if(opt.siHay && !N.some(function(n){ return Math.round(n[k]) !== 0; })) return '';
+    return '<tr style="'+(opt.tot ? 'background:rgba(255,255,255,.04);' : '')+'border-top:1px solid rgba(255,255,255,.06)">'+
+      '<td style="padding:8px;font-size:.8rem;color:'+(opt.tot ? 'var(--white)' : 'var(--light)')+(opt.tot ? ';font-weight:700' : '')+'">'+(signo ? '<span style="color:var(--gray);font-size:.7rem">'+signo+'</span> ' : '')+tit+(opt.sub ? '<div style="font-size:.64rem;color:var(--gray);font-weight:400">'+opt.sub+'</div>' : '')+'</td>'+
+      N.map(function(n){ var v = n[k], c = opt.color || (signo === '−' ? 'var(--red)' : opt.tot ? col(v) : 'var(--white)');
+        var p = (!opt.sinPct && n.ventas > 0) ? '<div style="font-size:.6rem;color:var(--gray)">'+Math.round(Math.abs(v) / n.ventas * 100)+' %</div>' : '';
+        return '<td style="padding:8px;text-align:right;font-family:Oswald,sans-serif;font-size:'+(opt.tot ? '1.05rem' : '.92rem')+';color:'+c+';white-space:nowrap">'+(opt.tot && Math.round(v) < 0 ? '−' : '')+$(Math.abs(v))+p+'</td>'; }).join('')+'</tr>';
+  };
+  h += '<div style="border:1px solid var(--border);border-radius:8px;overflow-x:auto;margin-bottom:12px"><table style="width:100%;border-collapse:collapse">'+th+
+    fila('', '🛒 Vendiste', 'ventas', { sinPct: true, sub: 'Sin el recargo del posnet · el fiado cuenta el día que se fía' })+
+    fila('−', 'Costo de lo vendido', 'costo')+
+    fila('−', 'Ventas sin costo cargado', 'sinCosto', { siHay: true, color: 'var(--gold)' })+
+    fila('=', '📈 Margen bruto', 'margen', { tot: true })+
+    fila('+', 'Otros ingresos', 'otrosIng', { siHay: true, color: 'var(--green)', sub: 'Cargas virtuales y cambio de efectivo' })+
+    fila('−', 'Gastos variables', 'vars', { sub: 'Personal extra, bolsas, ferretería…' })+
+    fila('−', 'Gastos fijos', 'fijos', { sub: 'Sueldos, cargas, alquiler, servicios, impuestos' })+
+    fila('=', '✅ Ganancia del negocio', 'gan', { tot: true })+
+    fila('−', 'Cuotas de créditos', 'creditos', { siHay: true })+
+    fila('−', 'Inversiones', 'inversion', { siHay: true })+
+    fila('=', '💰 Disponible para repartir', 'disponible', { tot: true })+
+  '</table></div>';
+  if(N.some(function(n){ return n.pendTotal > 0; })) h += '<div style="font-size:.7rem;color:var(--gold);margin:-6px 0 10px">Los sueldos incluyen turnos todavía sin pagar (estimado con el valor hora): '+N.map(function(n, j){ return '<b style="color:'+C[cols[j]]+'">'+T[cols[j]]+'</b> '+$(n.pendTotal); }).join(' · ')+'</div>';
+  h += '<div style="font-family:Oswald,sans-serif;font-size:.7rem;letter-spacing:2px;color:var(--gold);margin:6px 0 6px;text-transform:uppercase">🔄 La plata de '+escBaja(titPer)+'</div>'+
+    '<div style="border:1px solid var(--border);border-radius:8px;overflow-x:auto;margin-bottom:10px"><table style="width:100%;border-collapse:collapse">'+th+
+    fila('+', '💵 Entró', 'entro', { sinPct: true, color: 'var(--green)', sub: 'Ventas cobradas y fiados cobrados' })+
+    fila('−', 'Salió', 'salio', { sinPct: true, sub: 'Todos los pagos: también mercadería, inversiones y retiros' })+
+  '</table></div>';
+  h += '<div style="font-size:.68rem;color:var(--gray);margin:6px 0 14px;line-height:1.45">Liquidez, reportes comparativos, el detalle día por día y el PDF se ven eligiendo LOCAL 1 o LOCAL 2. El Balance mensual (con Excel) también está ahí, con las dos sucursales.</div>';
+  box.innerHTML = h;
+}
+(function(){
+  if(typeof renderRentabilidad !== 'function') return;
+  var orig = renderRentabilidad;
+  renderRentabilidad = function(){
+    var r = orig.apply(this, arguments);
+    try{ pintarRentDos(); }catch(e){ console.error('Rentabilidad de los dos', e); }
+    return r;
+  };
+})();
+
 // ── RESUMEN "LAS DOS" (admin) ────────────────────────────────────────────
 // Junta los números de Limay Rock 1 y 2 en una sola pantalla. Usa la misma
 // cuenta que el Inicio de cada local, así los números coinciden.
