@@ -13036,7 +13036,7 @@ function renderCierres() {
       '<div style="font-size:.62rem;color:var(--gray);text-transform:uppercase;letter-spacing:1px">'+titulo+(activa?' ✕':' ▾')+'</div>'+
       '<div style="font-family:Oswald,sans-serif;font-size:1rem;color:'+color+'">'+valor+'</div></div>';
   };
-  html += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">'+
+  html += '<div id="cierresStats" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">'+
     '<div style="flex:1;min-width:120px;background:var(--card);border:1px solid var(--border);border-radius:6px;padding:8px 10px;text-align:center"><div style="font-size:.62rem;color:var(--gray);text-transform:uppercase;letter-spacing:1px">Cierres</div><div style="font-family:Oswald,sans-serif;font-size:1rem;color:var(--white)">'+cierres.length+'</div></div>'+
     '<div style="flex:1;min-width:120px;background:var(--card);border:1px solid var(--border);border-radius:6px;padding:8px 10px;text-align:center"><div style="font-size:.62rem;color:var(--gray);text-transform:uppercase;letter-spacing:1px">Total vendido</div><div style="font-family:Oswald,sans-serif;font-size:1rem;color:var(--green)">'+fmt(totVendido)+'</div></div>'+
     tarjCaja('faltante','Faltantes','var(--red)', nFalt?fmt(totFaltante)+' <span style="font-size:.7rem;color:var(--gray)">('+nFalt+')</span>':'—')+
@@ -41867,6 +41867,159 @@ function pintarVentasDosCaja(){
   renderVentas = function(){
     var r = orig.apply(this, arguments);
     try{ pintarVentasDos(); }catch(e){ console.error('Ventas de los dos', e); }
+    return r;
+  };
+})();
+
+// ── DINERO → CIERRES: VER LOS DOS / LOCAL 1 / LOCAL 2 (solo visualización) ──
+// Cada local calcula sus propios cierres; el admin del dueño los junta. No
+// guarda ni cambia nada: corregir un cierre se hace eligiendo su local.
+window.__lrCierresPeriodo = function(o){
+  o = o || {};
+  var r = { local: window.__lrSucursal === 2 ? 2 : 1 };
+  r.listo = !!(window.__lrSync && window.__lrSync.cierresListos);
+  if(!r.listo) return r;
+  var p = o.p || 'hoy', rg = null;
+  if(p === 'rango'){
+    if(o.d || o.h) rg = { desde: o.d ? new Date(o.d+'T00:00:00') : new Date(2000,0,1), hasta: o.h ? new Date(o.h+'T23:59:59') : new Date(2099,0,1) };
+  } else if(p !== 'todo') rg = getFechasRango(p);
+  var lista = getCierres().slice().reverse();
+  if(o.emp) lista = lista.filter(function(c){ return c.empleado === o.emp; });
+  if(rg) lista = lista.filter(function(c){ var fc = new Date(c.horaFin || c.fecha); return fc >= rg.desde && fc <= rg.hasta; });
+  r.cierres = lista.map(function(c){
+    var a = c.arqueo || null, med = {};
+    (c.ventas || []).forEach(function(v){ med[v.medio] = (med[v.medio] || 0) + (v.total || 0); });
+    return { id: c._docId || c.fecha, fecha: c.fecha, horaInicio: c.horaInicio || null, horaFin: c.horaFin || c.fecha, empleado: c.empleado || '', turno: c.turno || '',
+      caja: cajaDe(c), total: c.total || 0, cantVentas: c.cantVentas || 0, durMinutos: c.durMinutos || 0, automatico: !!c.automatico,
+      dif: (a && !c.automatico) ? (a.diferencia || 0) : 0, tieneArqueo: !!a, faltanteSaldado: !!(a && a.faltanteSaldado), medios: med,
+      arqueo: a ? { efectivoInicial: a.efectivoInicial || 0, ventasEfectivo: a.ventasEfectivo || 0, ingresosCaja: a.ingresosCaja || 0, transferenciasCaja: a.transferenciasCaja || 0,
+        egresosEfectivo: a.egresosEfectivo || 0, retirosCaja: a.retirosCaja || 0, esperado: a.esperado || 0, contado: a.contado || 0, diferencia: a.diferencia || 0 } : null,
+      correcciones: ((c.correcciones || []).filter(function(x){ return !x.anulada; }).length) + ((c.correccionesInicial || []).length) };
+  });
+  return r;
+};
+var _cd = { ver: null, timer: null, abiertas: {} };
+function _cdVer(){
+  if(_cd.ver) return _cd.ver;
+  try{ _cd.ver = sessionStorage.getItem('lr_cierres_ver') || 'dos'; }catch(e){ _cd.ver = 'dos'; }
+  return _cd.ver;
+}
+function elegirVerCierres(v){ _cd.ver = v; try{ sessionStorage.setItem('lr_cierres_ver', v); }catch(e){} renderCierres(); }
+function _cdDatos(n, o){
+  try{
+    if(n === (window.__lrSucursal === 2 ? 2 : 1)) return window.__lrCierresPeriodo(o);
+    var w = _i2Frame().contentWindow;
+    return (w && w.__lrCierresPeriodo) ? w.__lrCierresPeriodo(o) : { local: n, listo: false };
+  }catch(e){ return { local: n, listo: false, error: (e && e.message) || String(e) }; }
+}
+function pintarCierresDos(){
+  if(!_i2EsAdminDueno()) return;
+  var pane = document.getElementById('pane-cierres'), st = document.getElementById('cierresStats');
+  if(!pane || !st) return;
+  var aca = window.__lrSucursal === 2 ? 2 : 1, ver = _cdVer();
+  var bt = function(v, t, c){ var on = ver === v; return '<button onclick="elegirVerCierres(\''+v+'\')" style="background:'+(on ? 'rgba(46,204,113,.12)' : 'var(--dark)')+';border:2px solid '+(on ? c : 'var(--border)')+';color:'+c+';border-radius:6px;padding:6px 14px;font-family:Oswald,sans-serif;font-size:.8rem;letter-spacing:1px;cursor:pointer;font-weight:'+(on ? '700' : '400')+'">'+t+'</button>'; };
+  var sel = document.createElement('div'); sel.id = 'cierresLocalSel';
+  sel.innerHTML = '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 10px;padding:8px;border:1px dashed rgba(46,204,113,.5);border-radius:8px">'+
+    '<span style="font-family:Oswald,sans-serif;font-size:.7rem;letter-spacing:2px;color:var(--gray);margin-right:4px">VER:</span>'+
+    bt('dos', '📊 LOS DOS', 'var(--green)')+bt('1', '🏪 LOCAL 1', '#F4B400')+bt('2', '🏪 LOCAL 2', '#38bdf8')+'</div>';
+  pane.insertBefore(sel, pane.firstChild);
+  clearInterval(_cd.timer);
+  if(ver === String(aca)) return;
+  // Lo propio de este local (tarjetas y lista) se oculta; los filtros quedan.
+  var el = st; while(el){ el.style.display = 'none'; el = el.nextElementSibling; }
+  var box = document.createElement('div'); box.id = 'cierresDosBox'; pane.appendChild(box);
+  _cd.timer = setInterval(function(){ var p = document.getElementById('pane-cierres'); if(p && p.classList.contains('active') && !document.hidden) pintarCierresDosCaja(); else clearInterval(_cd.timer); }, 8000);
+  pintarCierresDosCaja();
+}
+function _cdTogFiltro(t){ window._cierresFiltroCaja = (window._cierresFiltroCaja === t ? '' : t); renderCierres(); }
+function pintarCierresDosCaja(){
+  var box = document.getElementById('cierresDosBox'); if(!box) return;
+  var ver = _cdVer(), o = { p: window._cierresPeriodo || 'hoy', d: window._cierresDesde || '', h: window._cierresHasta || '', emp: window._cierresFiltroEmp || '' };
+  var locs = ver === 'dos' ? [1, 2] : [Number(ver)];
+  var D = locs.map(function(n){ return _cdDatos(n, o); });
+  var C = { 1: '#F4B400', 2: '#38bdf8' };
+  var faltan = D.filter(function(d){ return !d.listo; });
+  if(faltan.length){ box.innerHTML = '<div style="color:var(--gray);padding:20px;text-align:center">⏳ Cargando '+faltan.map(function(d){ return 'Local '+d.local; }).join(' y ')+'…</div>'; return; }
+  var fc = window._cierresFiltroCaja || '';
+  var res = D.map(function(d){ var x = { l: d.local, n: d.cierres.length, v: 0, f: 0, nf: 0, s: 0, ns: 0 };
+    d.cierres.forEach(function(c){ x.v += c.total; if(c.dif < 0){ x.f += c.dif; x.nf++; } else if(c.dif > 0){ x.s += c.dif; x.ns++; } }); return x; });
+  var sum = function(k){ return res.reduce(function(a, x){ return a + x[k]; }, 0); };
+  var det = function(f){ if(res.length < 2) return ''; return '<div style="font-size:.66rem;color:var(--gray);margin-top:2px">'+res.map(function(x){ return '<b style="color:'+C[x.l]+'">L'+x.l+'</b> '+f(x); }).join(' · ')+'</div>'; };
+  var tarj = function(tit, val, col, extra, tipo){
+    var act = tipo && fc === tipo;
+    return '<div '+(tipo ? 'onclick="_cdTogFiltro(\''+tipo+'\')" title="Tocá para ver solo estos cierres" ' : '')+'style="flex:1;min-width:140px;'+(tipo ? 'cursor:pointer;' : '')+'background:'+(act ? 'rgba(255,255,255,.08)' : 'var(--card)')+';border:'+(act ? '2px solid '+col : '1px solid var(--border)')+';border-radius:6px;padding:8px 10px;text-align:center">'+
+      '<div style="font-size:.62rem;color:var(--gray);text-transform:uppercase;letter-spacing:1px">'+tit+(tipo ? (act ? ' ✕' : ' ▾') : '')+'</div>'+
+      '<div style="font-family:Oswald,sans-serif;font-size:1rem;color:'+col+'">'+val+'</div>'+extra+'</div>';
+  };
+  var h = '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">'+
+    tarj('Cierres', sum('n'), 'var(--white)', det(function(x){ return x.n; }))+
+    tarj('Total vendido', fmt(sum('v')), 'var(--green)', det(function(x){ return fmt(x.v); }))+
+    tarj('Faltantes', sum('nf') ? fmt(sum('f'))+' <span style="font-size:.7rem;color:var(--gray)">('+sum('nf')+')</span>' : '—', 'var(--red)', det(function(x){ return x.nf ? fmt(x.f)+' ('+x.nf+')' : '—'; }), 'faltante')+
+    tarj('Sobrantes', sum('ns') ? '+'+fmt(sum('s'))+' <span style="font-size:.7rem;color:var(--gray)">('+sum('ns')+')</span>' : '—', 'var(--gold)', det(function(x){ return x.ns ? '+'+fmt(x.s)+' ('+x.ns+')' : '—'; }), 'sobrante')+
+  '</div>';
+  if(fc) h += '<div style="font-size:.75rem;color:var(--gold);font-family:Oswald,sans-serif;margin:-4px 0 10px">Mostrando solo los cierres con '+(fc === 'faltante' ? 'faltante' : 'sobrante')+' · <span onclick="_cdTogFiltro(\''+fc+'\')" style="text-decoration:underline;cursor:pointer">ver todos</span></div>';
+  var filas = [];
+  D.forEach(function(d){ d.cierres.forEach(function(c){
+    if(fc === 'faltante' && !(c.dif < 0)) return;
+    if(fc === 'sobrante' && !(c.dif > 0)) return;
+    filas.push({ l: d.local, c: c });
+  }); });
+  filas.sort(function(a, b){ return new Date(b.c.horaFin) - new Date(a.c.horaFin); });
+  if(!filas.length){
+    h += '<div style="text-align:center;padding:30px;color:var(--gray);font-size:.8rem">'+((o.emp || o.p !== 'todo' || fc) ? 'No hay cierres con estos filtros' : 'Sin cierres registrados aún')+'</div>';
+    box.innerHTML = h; return;
+  }
+  var hm = function(s){ return s ? new Date(s).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' }) : '—'; };
+  filas.slice(0, 300).forEach(function(x){
+    var c = x.c, k = x.l+'_'+c.id, ab = !!_cd.abiertas[k];
+    var tag = '<span style="font-family:Oswald,sans-serif;font-size:.6rem;padding:1px 6px;border-radius:3px;letter-spacing:1px;white-space:nowrap;background:'+(x.l === 2 ? 'rgba(56,189,248,.15)' : 'rgba(245,194,0,.15)')+';color:'+C[x.l]+'">LOCAL '+x.l+(x.l === 1 ? ' · C'+c.caja : '')+'</span>';
+    var badge;
+    if(c.automatico) badge = '<span class="cierre-arqueo-badge sin" style="background:rgba(245,194,0,.15);color:var(--gold);border-color:rgba(245,194,0,.4)">⚠️ Cierre automático</span>';
+    else if(c.tieneArqueo){
+      if(c.dif === 0) badge = '<span class="cierre-arqueo-badge ok">✓ Caja exacta</span>';
+      else if(c.dif < 0) badge = '<span class="cierre-arqueo-badge falta">🔴 Falta '+fmt(Math.abs(c.dif))+(c.faltanteSaldado ? ' <span style="opacity:.8">· ✓ descontado</span>' : ' <span style="opacity:.8">· pendiente de descontar</span>')+'</span>';
+      else badge = '<span class="cierre-arqueo-badge sobra">🟡 Sobra '+fmt(c.dif)+'</span>';
+    } else badge = '<span class="cierre-arqueo-badge sin">Sin arqueo</span>';
+    var fecha = new Date(c.fecha).toLocaleDateString('es-AR', { weekday: 'short', day: 'numeric', month: 'short' });
+    var dur = c.durMinutos ? (Math.floor(c.durMinutos/60)+'h '+((c.durMinutos%60)+'').padStart(2,'0')+'m') : '—';
+    var cuerpo = '';
+    if(ab){
+      var meds = Object.keys(c.medios).map(function(m){ return '<div class="cierre-detail-row"><span>'+escBaja(m)+'</span><span class="cdv">'+fmt(c.medios[m])+'</span></div>'; }).join('');
+      var a = c.arqueo, fila = function(l, v, col){ return '<div class="arqueo-breakdown-row"><span class="abl">'+l+'</span><span class="abv"'+(col ? ' style="color:'+col+'"' : '')+'>'+v+'</span></div>'; };
+      cuerpo = '<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">'+
+        (meds ? '<div style="font-size:.65rem;color:var(--gray);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;font-family:Oswald,sans-serif">Ventas por medio</div>'+meds : '')+
+        (a ? '<div class="arqueo-breakdown" style="margin-top:8px">'+fila('Efectivo inicial', fmt(a.efectivoInicial))+fila('+ Ventas efectivo', fmt(a.ventasEfectivo))+
+          (a.ingresosCaja > 0 ? fila('+ Ingreso de efectivo', fmt(a.ingresosCaja), 'var(--green)') : '')+
+          (a.transferenciasCaja ? fila(a.transferenciasCaja > 0 ? '+ Cambio recibido en caja' : '− Cambio enviado desde caja', fmt(Math.abs(a.transferenciasCaja))) : '')+
+          (a.egresosEfectivo > 0 ? fila('− Egresos efectivo', fmt(a.egresosEfectivo), 'var(--red)') : '')+
+          (a.retirosCaja > 0 ? fila('− Retiros de caja', fmt(a.retirosCaja), 'var(--gold)') : '')+
+          '<div class="arqueo-breakdown-row total"><span class="abl">= Esperado en caja</span><span class="abv">'+fmt(a.esperado)+'</span></div>'+
+          (c.automatico ? fila('Contado', '<span style="font-size:.72rem;color:var(--gray)">Sin conteo real — cierre automático</span>') : fila('Contado', fmt(a.contado), a.diferencia === 0 ? 'var(--green)' : a.diferencia < 0 ? 'var(--red)' : 'var(--gold)'))+
+        '</div>' : '')+
+        (c.correcciones ? '<div style="font-size:.7rem;color:var(--gold);margin-top:6px">🛠 Tiene '+c.correcciones+' corrección'+(c.correcciones > 1 ? 'es' : '')+'</div>' : '')+
+        '<div style="font-size:.7rem;color:var(--gray);margin-top:8px;text-align:center">Para corregir este cierre o ver todos sus movimientos, elegí arriba <b style="color:'+C[x.l]+'">LOCAL '+x.l+'</b>.</div>'+
+      '</div>';
+    }
+    h += '<div class="cierre-card" onclick="_cd.abiertas[\''+k+'\']=!_cd.abiertas[\''+k+'\'];pintarCierresDosCaja()">'+
+      '<div class="cierre-card-header"><div>'+
+        '<div class="cierre-card-emp">'+escBaja(c.empleado)+' <span style="color:var(--gray);font-size:.72rem">· '+escBaja(c.turno)+'</span> '+tag+'</div>'+
+        '<div class="cierre-card-fecha">'+fecha+' · '+hm(c.horaInicio)+' → '+hm(c.horaFin)+' ('+dur+')</div>'+
+      '</div><div style="text-align:right">'+badge+'</div></div>'+
+      '<div class="cierre-card-kpis">'+
+        '<div class="cierre-card-kpi"><span class="ck-l">Ventas</span><span class="ck-v">'+c.cantVentas+'</span></div>'+
+        '<div class="cierre-card-kpi"><span class="ck-l">Total</span><span class="ck-v" style="color:var(--green)">'+fmt(c.total)+'</span></div>'+
+        '<div class="cierre-card-kpi"><span class="ck-l">Duración</span><span class="ck-v">'+dur+'</span></div>'+
+      '</div>'+cuerpo+'</div>';
+  });
+  if(filas.length > 300) h += '<div style="font-size:.7rem;color:var(--gray);padding:8px 0">Se muestran los 300 más nuevos de '+filas.length+'. Para ver todos, elegí un período más corto o un solo local.</div>';
+  box.innerHTML = h;
+}
+(function(){
+  if(typeof renderCierres !== 'function') return;
+  var orig = renderCierres;
+  renderCierres = function(){
+    var r = orig.apply(this, arguments);
+    try{ pintarCierresDos(); }catch(e){ console.error('Cierres de los dos', e); }
     return r;
   };
 })();
