@@ -41698,6 +41698,188 @@ function pintarInicioDos(){
   }, 500);
 })();
 
+// ── VENTAS DE LOS DOS LOCALES (Dinero → Ventas, app del admin) ──────────
+// Cada local calcula SUS números con la misma cuenta que su pantalla de Ventas
+// (__lrVentasPeriodo) y acá se muestran juntos, con el total y el detalle por
+// local. Solo muestra: anular se hace en el local de la venta.
+window.__lrVentasPeriodo = function(o){
+  o = o || {};
+  var turno = o.turno || '';
+  var r = { local: window.__lrSucursal === 2 ? 2 : 1 };
+  var s = window.__lrSync || {};
+  r.listo = !!(window.__lrCargaCompleta && window.__lrCargaCompleta());
+  if(!r.listo) return r;
+  var ventasDia, fechaFiltro = null, desdeD = null, hastaD = null, eDesde = '', eHasta = '', eFecha = '';
+  if(o.rango){
+    if(!o.desde || !o.hasta){ r.vacio = true; ventasDia = []; }
+    else {
+      desdeD = new Date(o.desde+'T00:00:00'); hastaD = new Date(o.hasta+'T23:59:59');
+      eDesde = o.desde; eHasta = o.hasta;
+      ventasDia = VENTAS.filter(function(v){ var fd = new Date(v.fecha); return !v.anulada && fd >= desdeD && fd <= hastaD && (!turno || v.turno === turno); });
+      getFiados().filter(function(f){ var fd = new Date(f.fecha); return !f.pagado && fd >= desdeD && fd <= hastaD && (!turno || f.turno === turno); }).forEach(function(f){
+        if(!ventasDia.find(function(v){ return v.fiadoId === f.id; })) ventasDia.push({ id: 'fiado_'+f.id, fecha: f.fecha, turno: f.turno || '', medio: 'Fiado', total: f.total, recargo: 0, fiadoCarga: true, fiadoId: f.id });
+      });
+    }
+    // Período más viejo que lo que tiene cargado este equipo: avisar.
+    if(desdeD && !window.__lrHistorialCompleto && window.__lrVentanaDesde && desdeD.getTime() < window.__lrVentanaDesde) r.incompleto = true;
+  } else {
+    eFecha = o.fecha || fechaLocalStr(new Date());
+    fechaFiltro = new Date(eFecha+'T00:00:00').toDateString();
+    ventasDia = getVentasYFiadosDelDia(fechaFiltro).filter(function(v){ return !turno || v.turno === turno; });
+    if(!window.__lrHistorialCompleto && window.__lrVentanaDesde && new Date(eFecha+'T00:00:00').getTime() < window.__lrVentanaDesde) r.incompleto = true;
+  }
+  var egresos = o.rango ? (eDesde ? getEgresos().filter(function(e){ return e.fecha >= eDesde && e.fecha <= eHasta; }) : []) : getEgresos().filter(function(e){ return e.fecha === eFecha; });
+  var cargas = o.rango ? (eDesde ? getCargasVirtuales().filter(function(c){ var f = fechaLocalStr(new Date(c.fecha)); return f >= eDesde && f <= eHasta; }) : []) : getCargasVirtuales().filter(function(c){ return fechaLocalStr(new Date(c.fecha)) === eFecha; });
+  var reales = ventasDia.filter(function(v){ return !v.fiadoCarga; });
+  var diu = reales.filter(function(v){ return v.turno === 'Diurno'; }), noc = reales.filter(function(v){ return v.turno === 'Nocturno'; });
+  var med = { Efectivo: 0, Transferencia: 0, 'Débito': 0, 'Cobro fiado': 0 }, rec = 0;
+  reales.forEach(function(v){
+    if(v.medio === 'Mixto' && v.mixto){ med.Efectivo += v.mixto.efectivo || 0; med.Transferencia += v.mixto.transferencia || 0; med['Débito'] += (v.mixto.debito||0) + (v.recargo||0); }
+    else med[v.medio] = (med[v.medio]||0) + v.total;
+    rec += v.recargo || 0;
+  });
+  cargas.forEach(function(c){ var cob = c.montoCobrado||0, mp = c.montoMP||0; if(!cob && !mp) cob = c.ganancia||0; med[c.medio] = (med[c.medio]||0) + cob; med.Transferencia = (med.Transferencia||0) - mp; });
+  var debNeto = med['Débito'] - rec;
+  var mgD = o.rango ? desdeD : new Date(eFecha+'T00:00:00'), mgH = o.rango ? hastaD : new Date(eFecha+'T23:59:59.999');
+  var mg = calcularMargenBrutoDeVentas(mgD ? ventasDevengadas(mgD, mgH).filter(function(v){ return !turno || v.turno === turno; }) : []);
+  r.neto = med.Efectivo + med.Transferencia + debNeto + (med['Cobro fiado'] || 0);
+  r.ventasN = reales.length;
+  r.diurnas = { t: diu.reduce(function(a, v){ return a + (v.total - (v.recargo||0)); }, 0), n: diu.length };
+  r.nocturnas = { t: noc.reduce(function(a, v){ return a + (v.total - (v.recargo||0)); }, 0), n: noc.length };
+  r.efectivo = med.Efectivo; r.transfer = med.Transferencia; r.debito = debNeto; r.debitoBruto = med['Débito']; r.recargo = rec;
+  r.egresos = { t: egresos.reduce(function(a, e){ return a + e.monto; }, 0), n: egresos.length };
+  r.margen = { bruto: mg.margenBruto || 0, conCosto: mg.revConCosto || 0, total: mg.revTotal || 0 };
+  // Lista (como la pantalla de Ventas: incluye las anuladas, tachadas)
+  var lista = VENTAS.filter(function(v){
+    var fd = new Date(v.fecha);
+    if(o.rango){ if(!(desdeD && fd >= desdeD && fd <= hastaD)) return false; }
+    else if(fd.toDateString() !== fechaFiltro) return false;
+    return !turno || v.turno === turno;
+  });
+  r.filas = lista.map(function(v){ return { id: v.id, fecha: v.fecha, turno: v.turno || '', empleado: v.empleado || '', caja: cajaDe(v), medio: v.medio, mixto: v.mixto || null,
+    total: v.total || 0, recargo: v.recargo || 0, anulada: !!v.anulada, items: (v.items || []).map(function(i){ return { name: i.name, qty: i.qty, subtotal: i.subtotal || (i.precio * i.qty) || 0 }; }) }; });
+  return r;
+};
+var _vd = { ver: null, timer: null, abiertas: {} };
+function _vdVer(){
+  if(_vd.ver) return _vd.ver;
+  try{ _vd.ver = sessionStorage.getItem('lr_ventas_ver') || 'dos'; }catch(e){ _vd.ver = 'dos'; }
+  return _vd.ver;
+}
+function elegirVerVentas(v){ _vd.ver = v; try{ sessionStorage.setItem('lr_ventas_ver', v); }catch(e){} renderVentas(); }
+function _vdOpciones(){
+  var o = { turno: (typeof _filtroTurno !== 'undefined' ? _filtroTurno : '') };
+  if(typeof _ventasRangoActivo !== 'undefined' && _ventasRangoActivo){
+    o.rango = true; o.desde = (document.getElementById('ventasDesde') || {}).value || ''; o.hasta = (document.getElementById('ventasHasta') || {}).value || '';
+  } else o.fecha = (document.getElementById('fechaFiltro') || {}).value || fechaLocalStr(new Date());
+  return o;
+}
+function _vdDatos(n, o){
+  try{
+    if(n === (window.__lrSucursal === 2 ? 2 : 1)) return window.__lrVentasPeriodo(o);
+    var w = _i2Frame().contentWindow;
+    return (w && w.__lrVentasPeriodo) ? w.__lrVentasPeriodo(o) : { local: n, listo: false };
+  }catch(e){ return { local: n, listo: false, error: (e && e.message) || String(e) }; }
+}
+// Lo que hay en la pantalla de Ventas debajo de los filtros (se oculta en "Los dos").
+function _vdPropios(){
+  var sg = document.getElementById('statGrid'); if(!sg) return [];
+  var l = [], el = sg;
+  while(el){ if(el.id !== 'ventasDosBox') l.push(el); el = el.nextElementSibling; }
+  return l;
+}
+function pintarVentasDos(){
+  if(!_i2EsAdminDueno()) return;
+  var pane = document.getElementById('pane-ventas'), sg = document.getElementById('statGrid');
+  if(!pane || !sg) return;
+  var aca = window.__lrSucursal === 2 ? 2 : 1, ver = _vdVer();
+  var sel = document.getElementById('ventasLocalSel');
+  if(!sel){ sel = document.createElement('div'); sel.id = 'ventasLocalSel'; sg.parentNode.insertBefore(sel, pane.firstElementChild); }
+  var bt = function(v, t, c){ var on = ver === v; return '<button onclick="elegirVerVentas(\''+v+'\')" style="background:'+(on ? 'rgba(46,204,113,.12)' : 'var(--dark)')+';border:2px solid '+(on ? c : 'var(--border)')+';color:'+c+';border-radius:6px;padding:6px 14px;font-family:Oswald,sans-serif;font-size:.8rem;letter-spacing:1px;cursor:pointer;font-weight:'+(on ? '700' : '400')+'">'+t+'</button>'; };
+  sel.innerHTML = '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 10px;padding:8px;border:1px dashed rgba(46,204,113,.5);border-radius:8px">'+
+    '<span style="font-family:Oswald,sans-serif;font-size:.7rem;letter-spacing:2px;color:var(--gray);margin-right:4px">VER:</span>'+
+    bt('dos', '📊 LOS DOS', 'var(--green)')+bt('1', '🏪 LOCAL 1', '#F4B400')+bt('2', '🏪 LOCAL 2', '#38bdf8')+'</div>';
+  var box = document.getElementById('ventasDosBox');
+  if(!box){ box = document.createElement('div'); box.id = 'ventasDosBox'; sg.parentNode.insertBefore(box, sg); }
+  var propio = (ver === String(aca));
+  _vdPropios().forEach(function(el){
+    if(propio){ if(el.hasAttribute('data-vd-oculto')){ el.style.display = el.getAttribute('data-vd-oculto'); el.removeAttribute('data-vd-oculto'); } }
+    else if(!el.hasAttribute('data-vd-oculto')){ el.setAttribute('data-vd-oculto', el.style.display || ''); el.style.display = 'none'; }
+  });
+  clearInterval(_vd.timer);
+  if(propio){ box.style.display = 'none'; box.innerHTML = ''; return; }
+  box.style.display = '';
+  _vd.timer = setInterval(function(){ var p = document.getElementById('pane-ventas'); if(p && p.classList.contains('active') && !document.hidden) pintarVentasDosCaja(); else clearInterval(_vd.timer); }, 8000);
+  pintarVentasDosCaja();
+}
+function pintarVentasDosCaja(){
+  var box = document.getElementById('ventasDosBox'); if(!box) return;
+  var ver = _vdVer(), o = _vdOpciones();
+  var locs = ver === 'dos' ? [1, 2] : [Number(ver)];
+  var D = locs.map(function(n){ return _vdDatos(n, o); });
+  var C = { 1: '#F4B400', 2: '#38bdf8' };
+  var aca = window.__lrSucursal === 2 ? 2 : 1;
+  var faltan = D.filter(function(d){ return !d.listo; });
+  if(faltan.length){ box.innerHTML = '<div style="color:var(--gray);padding:20px;text-align:center">⏳ Cargando '+faltan.map(function(d){ return 'Local '+d.local; }).join(' y ')+'…</div>'; return; }
+  var sum = function(f){ return D.reduce(function(a, d){ return a + f(d); }, 0); };
+  var det = function(f, extra){ if(D.length < 2) return ''; return '<div style="font-size:.68rem;color:var(--gray);margin-top:2px">'+D.map(function(d){ return '<b style="color:'+C[d.local]+'">L'+d.local+'</b> '+fmt(f(d))+(extra ? ' '+extra(d) : ''); }).join(' · ')+'</div>'; };
+  var titulo = ver === 'dos' ? ' · LOS DOS' : ' · LOCAL '+ver;
+  var h = '';
+  D.forEach(function(d){ if(d.incompleto) h += '<div style="background:rgba(245,194,0,.1);border:1px solid var(--gold);border-radius:6px;padding:7px 10px;margin-bottom:8px;font-size:.75rem;color:var(--gold)">⚠ Local '+d.local+': este período es más viejo que lo que tiene cargado el admin. Para verlo completo entrá a LOCAL '+d.local+' y tocá "Traer todo el historial".</div>'; });
+  var caja = function(lbl, v, col, extra, span){ return '<div class="reporte-box" style="'+(span ? 'grid-column:span 2;' : '')+'"><div class="rlbl">'+lbl+'</div><div class="rval" style="'+(span ? 'font-size:1.8rem;' : 'font-size:1.1rem;')+'color:'+col+'">'+v+'</div>'+(extra || '')+'</div>'; };
+  h += '<div class="reporte-header">'+
+    '<div class="reporte-box" style="grid-column:span 2;border-color:var(--green);background:rgba(0,204,68,.1)"><div class="rlbl">💰 Total neto cobrado'+titulo+'</div><div class="rval" style="font-size:1.8rem;color:var(--green)">'+fmt(sum(function(d){ return d.neto; }))+'</div>'+
+      '<div style="font-size:.68rem;color:var(--gray);margin-top:3px">Efectivo + Transfer. + Posnet neto · '+sum(function(d){ return d.ventasN; })+' ventas</div>'+det(function(d){ return d.neto; }, function(d){ return '('+d.ventasN+' ventas)'; })+'</div>'+
+    caja('☀️ Diurnas', fmt(sum(function(d){ return d.diurnas.t; })), 'var(--gold)', '<div style="font-size:.68rem;color:var(--gray);margin-top:2px">'+sum(function(d){ return d.diurnas.n; })+' ventas</div>'+det(function(d){ return d.diurnas.t; }))+
+    caja('🌙 Nocturnas', fmt(sum(function(d){ return d.nocturnas.t; })), 'var(--red)', '<div style="font-size:.68rem;color:var(--gray);margin-top:2px">'+sum(function(d){ return d.nocturnas.n; })+' ventas</div>'+det(function(d){ return d.nocturnas.t; }))+
+    caja('💵 Efectivo', fmt(sum(function(d){ return d.efectivo; })), 'var(--green)', det(function(d){ return d.efectivo; }))+
+    caja('📲 Transferencia', fmt(sum(function(d){ return d.transfer; })), '#3498DB', det(function(d){ return d.transfer; }))+
+    caja('💳 Posnet neto', fmt(sum(function(d){ return d.debito; })), 'var(--gold)', '<div style="font-size:.65rem;color:var(--gray);margin-top:2px">bruto '+fmt(sum(function(d){ return d.debitoBruto; }))+' − posnet '+fmt(Math.round(sum(function(d){ return d.recargo; })))+'</div>'+det(function(d){ return d.debito; }))+
+    caja('📤 Egresos', fmt(sum(function(d){ return d.egresos.t; })), 'var(--red)', '<div style="font-size:.68rem;color:var(--gray);margin-top:2px">'+sum(function(d){ return d.egresos.n; })+' pagos</div>'+det(function(d){ return d.egresos.t; }, function(d){ return '('+d.egresos.n+')'; }))+
+    '<div class="reporte-box" style="grid-column:span 2;border-color:rgba(39,174,96,.4);background:rgba(39,174,96,.06)"><div class="rlbl">📈 Margen bruto del período'+titulo+'</div><div class="rval" style="font-size:1.4rem;color:#27ae60">'+fmt(sum(function(d){ return d.margen.bruto; }))+'</div>'+
+      det(function(d){ return d.margen.bruto; }, function(d){ return d.margen.conCosto > 0 ? '('+Math.round(d.margen.bruto / d.margen.conCosto * 100)+'%)' : ''; })+'</div>'+
+  '</div>';
+  // Lista de ventas de los locales, por hora
+  var filas = [];
+  D.forEach(function(d){ (d.filas || []).forEach(function(f){ filas.push({ l: d.local, f: f }); }); });
+  filas.sort(function(a, b){ return new Date(b.f.fecha) - new Date(a.f.fecha); });
+  h += '<div id="ventasDosLista" style="border:1px solid var(--border);border-radius:6px;padding:4px 12px;margin-top:4px">';
+  if(!filas.length) h += '<div style="padding:20px;text-align:center;color:var(--gray);font-size:.8rem;font-family:Oswald,sans-serif">Sin ventas en este período</div>';
+  filas.slice(0, 400).forEach(function(x){
+    var f = x.f, k = x.l+'_'+f.id, ab = !!_vd.abiertas[k];
+    var hora = new Date(f.fecha).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
+    var prod = f.items.length ? f.items.map(function(i){ return i.name + (i.qty > 1 ? ' ×'+i.qty : ''); }).join(' + ') : '—';
+    var tag = '<span style="font-family:Oswald,sans-serif;font-size:.6rem;padding:1px 6px;border-radius:3px;letter-spacing:1px;white-space:nowrap;background:'+(x.l === 2 ? 'rgba(56,189,248,.15)' : 'rgba(245,194,0,.15)')+';color:'+C[x.l]+'">LOCAL '+x.l+(x.l === 1 ? ' · C'+f.caja : '')+'</span>';
+    var anular = f.anulada ? '<span style="font-size:.62rem;color:var(--gray)">✕ Anulada</span>'
+      : (x.l === aca ? '<button class="anular-btn" style="font-size:.62rem;padding:1px 8px" onclick="event.stopPropagation();anularVenta('+f.id+')">Anular</button>'
+        : '<span style="font-size:.6rem;color:var(--gray)" title="Se anula entrando a LOCAL '+x.l+'">anular en Local '+x.l+'</span>');
+    h += '<div style="padding:7px 0;border-bottom:1px solid rgba(255,255,255,.06);'+(f.anulada ? 'opacity:.45;text-decoration:line-through;' : '')+'">'+
+      '<div onclick="_vd.abiertas[\''+k+'\']=!_vd.abiertas[\''+k+'\'];pintarVentasDosCaja()" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;cursor:pointer;font-size:.8rem">'+
+        '<span style="color:var(--gray);font-size:.72rem">'+hora+'</span>'+tag+
+        '<span style="color:var(--light);flex:1;min-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+escBaja(prod)+'</span>'+
+        '<span style="color:'+(f.turno === 'Nocturno' ? 'var(--red)' : 'var(--gold)')+';font-size:.74rem">'+(f.turno ? f.turno.slice(0,3) : '')+' · '+escBaja(f.empleado)+'</span>'+
+        '<span style="color:#3498DB;font-size:.74rem">'+escBaja(f.medio === 'Mixto' ? '💰 Mixto' : (f.medio || ''))+(f.recargo > 0 ? ' <span style="color:var(--gray)">(+'+fmt(f.recargo)+')</span>' : '')+'</span>'+
+        '<span style="font-family:Oswald,sans-serif;color:var(--green)">'+fmt(f.total - (f.recargo || 0))+'</span>'+
+        '<span style="background:var(--gold);color:#000;border-radius:3px;padding:0 7px;font-size:.7rem">'+(ab ? '▲' : '▼')+' ver</span>'+anular+
+      '</div>'+
+      (ab ? '<div style="padding:6px 0 2px 10px">'+f.items.map(function(i){ return '<div style="display:flex;justify-content:space-between;font-size:.76rem;padding:2px 0;color:var(--light)"><span>'+escBaja(i.name)+(i.qty > 1 ? ' <span style="color:var(--gray)">×'+i.qty+'</span>' : '')+'</span><span style="font-family:Oswald,sans-serif;color:var(--gold)">'+fmt(i.subtotal)+'</span></div>'; }).join('')+
+        (f.medio === 'Mixto' && f.mixto ? '<div style="font-size:.7rem;color:var(--gray);margin-top:4px">'+(f.mixto.efectivo ? '💵 '+fmt(f.mixto.efectivo)+' ' : '')+(f.mixto.transferencia ? '📲 '+fmt(f.mixto.transferencia)+' ' : '')+(f.mixto.debito ? '💳 '+fmt(f.mixto.debito) : '')+'</div>' : '')+'</div>' : '')+
+    '</div>';
+  });
+  if(filas.length > 400) h += '<div style="font-size:.7rem;color:var(--gray);padding:8px 0">Se muestran las 400 más nuevas de '+filas.length+'. Para ver todas, elegí un período más corto o un solo local.</div>';
+  h += '</div><div style="font-size:.68rem;color:var(--gray);margin:6px 0 10px">Las recargas virtuales y el detalle por categoría se ven entrando a cada local.</div>';
+  box.innerHTML = h;
+}
+(function(){
+  if(typeof renderVentas !== 'function') return;
+  var orig = renderVentas;
+  renderVentas = function(){
+    var r = orig.apply(this, arguments);
+    try{ pintarVentasDos(); }catch(e){ console.error('Ventas de los dos', e); }
+    return r;
+  };
+})();
+
 // ── RESUMEN "LAS DOS" (admin) ────────────────────────────────────────────
 // Junta los números de Limay Rock 1 y 2 en una sola pantalla. Usa la misma
 // cuenta que el Inicio de cada local, así los números coinciden.
