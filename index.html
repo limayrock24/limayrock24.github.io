@@ -42033,6 +42033,149 @@ function pintarCierresDosCaja(){
   };
 })();
 
+// ── DINERO → EGRESOS: VER LOS DOS / LOCAL 1 / LOCAL 2 (solo visualización) ──
+// Con "Los dos" no se carga ni se borra nada: cada pago se registra eligiendo
+// su local. Cada local calcula lo suyo; el admin del dueño lo junta.
+window.__lrEgresosPeriodo = function(o){
+  o = o || {};
+  var r = { local: localActual() };
+  r.listo = !!(window.__lrSync && window.__lrSync.egresosListos && (!esEquipoDueno() || window.__lrEgDetListo));
+  if(!r.listo) return r;
+  var desde, hasta;
+  if(o.puntual){ desde = new Date(o.puntual+'T00:00:00'); hasta = new Date(o.puntual+'T23:59:59'); }
+  else if(o.desde && o.hasta){ desde = new Date(o.desde+'T00:00:00'); hasta = new Date(o.hasta+'T23:59:59'); }
+  else { var rg = getFechasRango(o.p || 'hoy'); desde = rg.desde; hasta = rg.hasta; }
+  var dueno = esEquipoDueno(), cat = o.cat || 'todas';
+  var per = getEgresos().filter(function(e){ var f = new Date((e.ts || e.fecha+'T12:00:00')); return !(f < desde || f > hasta); });
+  r.porGrupo = {};
+  per.forEach(function(e){ var g = dueno ? grupoEgreso(e) : (catVisibleEgreso(e) || 'otro'); r.porGrupo[g] = (r.porGrupo[g] || 0) + (Number(e.monto) || 0); });
+  var fil = per.filter(function(e){ if(cat === 'todas') return true; return dueno ? grupoEgreso(e) === cat : (e.categoria || 'proveedor') === cat; });
+  r.total = fil.reduce(function(s, e){ return s + (Number(e.monto) || 0); }, 0);
+  r.filas = fil.map(function(e){
+    var d = dueno ? detDeEgreso(e) : null, prov = conceptoDeEgreso(e), rub = '';
+    if(dueno && (d || (e.categoria || 'proveedor') !== 'proveedor')){
+      var sin = egresoSinClasificar(e);
+      rub = (sin ? '⚠ Sin clasificar' : textoRubroEgreso(e, true))+
+        (d && d.empleado && d.empleado !== prov ? ' · '+d.empleado : '')+(d && d.acreedor && nombreActual(d.acreedor) !== prov ? ' · '+nombreActual(d.acreedor) : '')+
+        (d && d.mes && d.mes !== String(e.fecha).slice(0,7) ? ' · corresponde a '+_balNombreMes(d.mes).toLowerCase() : '')+
+        (d && d.suc === 'compartido' ? ' · compartido' : (d && d.suc && Number(d.suc) !== localActual() ? ' · lo paga Limay '+d.suc : ''));
+      if(sin) rub = '!'+rub;
+    }
+    return { id: e.id, fecha: e.fecha, ts: e.ts || (e.fecha+'T12:00:00'), concepto: prov, icono: dueno ? nombreGrupo(grupoEgreso(e)).split(' ')[0] : '📋',
+      rubro: rub, nota: (d && d.nota) || e.nota || '', medio: medioEgresoTxt(e.medio), mp: !!e.mpPago, monto: Number(e.monto) || 0, responsable: e.responsable || '' };
+  });
+  return r;
+};
+var _ed = { ver: null, timer: null };
+function _edVer(){
+  if(_ed.ver) return _ed.ver;
+  try{ _ed.ver = sessionStorage.getItem('lr_egresos_ver') || 'dos'; }catch(e){ _ed.ver = 'dos'; }
+  return _ed.ver;
+}
+function elegirVerEgresos(v){ _ed.ver = v; try{ sessionStorage.setItem('lr_egresos_ver', v); }catch(e){} renderEgresos(); }
+function _edDatos(n, o){
+  try{
+    if(n === localActual()) return window.__lrEgresosPeriodo(o);
+    var w = _i2Frame().contentWindow;
+    return (w && w.__lrEgresosPeriodo) ? w.__lrEgresosPeriodo(o) : { local: n, listo: false };
+  }catch(e){ return { local: n, listo: false, error: (e && e.message) || String(e) }; }
+}
+// Lo propio de la pantalla de Egresos que se oculta en "Los dos": el formulario
+// y todo lo que está debajo de los filtros.
+function _edPropios(){
+  var l = [], pane = document.getElementById('pane-egresos'), k = document.getElementById('egresosKpis');
+  if(!pane || !k) return l;
+  var f = pane.querySelector('.egreso-form'); if(f) l.push(f);
+  var cb = document.getElementById('egClasifBar'); if(cb) l.push(cb);   // clasificar: actúa sobre este local
+  var el = k; while(el){ if(el.id !== 'egresosDosBox') l.push(el); el = el.nextElementSibling; }
+  return l;
+}
+function pintarEgresosDos(){
+  if(!_i2EsAdminDueno()) return;
+  var pane = document.getElementById('pane-egresos'), k = document.getElementById('egresosKpis');
+  if(!pane || !k) return;
+  var aca = localActual(), ver = _edVer();
+  var sel = document.getElementById('egresosLocalSel');
+  if(!sel){ sel = document.createElement('div'); sel.id = 'egresosLocalSel'; pane.insertBefore(sel, pane.firstChild); }
+  var bt = function(v, t, c){ var on = ver === v; return '<button onclick="elegirVerEgresos(\''+v+'\')" style="background:'+(on ? 'rgba(46,204,113,.12)' : 'var(--dark)')+';border:2px solid '+(on ? c : 'var(--border)')+';color:'+c+';border-radius:6px;padding:6px 14px;font-family:Oswald,sans-serif;font-size:.8rem;letter-spacing:1px;cursor:pointer;font-weight:'+(on ? '700' : '400')+'">'+t+'</button>'; };
+  sel.innerHTML = '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 10px;padding:8px;border:1px dashed rgba(46,204,113,.5);border-radius:8px">'+
+    '<span style="font-family:Oswald,sans-serif;font-size:.7rem;letter-spacing:2px;color:var(--gray);margin-right:4px">VER:</span>'+
+    bt('dos', '📊 LOS DOS', 'var(--green)')+bt('1', '🏪 LOCAL 1', '#F4B400')+bt('2', '🏪 LOCAL 2', '#38bdf8')+'</div>'+
+    (ver === String(aca) ? '' : '<div style="background:var(--card);border:1px solid var(--border);border-radius:6px;padding:9px 12px;margin-bottom:10px;font-size:.78rem;color:var(--gray)">💸 <b style="color:var(--gold)">Registrar pago / egreso:</b> elegí arriba <b style="color:#F4B400">LOCAL 1</b> o <b style="color:#38bdf8">LOCAL 2</b> para cargar o borrar un pago (así cada pago queda en su local).</div>');
+  var box = document.getElementById('egresosDosBox');
+  if(!box){ box = document.createElement('div'); box.id = 'egresosDosBox'; k.parentNode.insertBefore(box, k); }
+  var propio = (ver === String(aca));
+  _edPropios().forEach(function(el){
+    if(propio){ if(el.hasAttribute('data-ed-oculto')){ el.style.display = el.getAttribute('data-ed-oculto'); el.removeAttribute('data-ed-oculto'); } }
+    else if(!el.hasAttribute('data-ed-oculto')){ el.setAttribute('data-ed-oculto', el.style.display || ''); el.style.display = 'none'; }
+  });
+  clearInterval(_ed.timer);
+  if(propio){ box.style.display = 'none'; box.innerHTML = ''; return; }
+  box.style.display = '';
+  _ed.timer = setInterval(function(){ var p = document.getElementById('pane-egresos'); if(p && p.classList.contains('active') && !document.hidden) pintarEgresosDosCaja(); else clearInterval(_ed.timer); }, 8000);
+  pintarEgresosDosCaja();
+}
+function pintarEgresosDosCaja(){
+  var box = document.getElementById('egresosDosBox'); if(!box) return;
+  var ver = _edVer();
+  var o = { p: (typeof _egPeriodo !== 'undefined' ? _egPeriodo : 'hoy') || 'hoy', desde: typeof _egDesde !== 'undefined' ? _egDesde : '', hasta: typeof _egHasta !== 'undefined' ? _egHasta : '',
+    puntual: typeof _egFechaPuntual !== 'undefined' ? _egFechaPuntual : '', cat: typeof _egCat !== 'undefined' ? _egCat : 'todas' };
+  var locs = ver === 'dos' ? [1, 2] : [Number(ver)];
+  var D = locs.map(function(n){ return _edDatos(n, o); });
+  var C = { 1: '#F4B400', 2: '#38bdf8' };
+  var faltan = D.filter(function(d){ return !d.listo; });
+  if(faltan.length){ box.innerHTML = '<div style="color:var(--gray);padding:20px;text-align:center">⏳ Cargando '+faltan.map(function(d){ return 'Local '+d.local; }).join(' y ')+'…</div>'; return; }
+  var det = function(f){ if(D.length < 2) return ''; return '<div style="font-size:.64rem;color:var(--gray);margin-top:2px">'+D.map(function(d){ return '<b style="color:'+C[d.local]+'">L'+d.local+'</b> '+fmt(f(d)); }).join(' · ')+'</div>'; };
+  var dueno = esEquipoDueno();
+  var grupos = dueno ? RUBROS_FORM.map(function(x){ return x[0]; }).concat(['sin_clasificar']) : EG_CATS_CAJA.map(function(x){ return x[0]; });
+  var nom = function(g){ if(dueno) return nombreGrupo(g); var f = EG_CATS_CAJA.filter(function(x){ return x[0] === g; })[0]; return f ? f[1] : g; };
+  var gs = grupos.filter(function(g){ return D.some(function(d){ return d.porGrupo[g]; }); });
+  var h = '';
+  if(gs.length) h += '<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:6px">'+gs.map(function(g){
+    var act = o.cat === g, rojo = g === 'sin_clasificar', tot = D.reduce(function(a, d){ return a + (d.porGrupo[g] || 0); }, 0);
+    return '<div onclick="selEgCat(\''+(act ? 'todas' : g)+'\')" style="cursor:pointer;background:var(--card);border:1px solid '+(act ? 'var(--gold)' : rojo ? '#e74c3c' : 'var(--border)')+';border-radius:5px;padding:9px 12px">'+
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span style="font-size:.72rem;color:'+(rojo ? '#e74c3c' : 'var(--gray)')+'">'+nom(g)+'</span>'+
+      '<span style="font-family:Oswald,sans-serif;font-size:.88rem;color:'+(rojo ? '#e74c3c' : 'var(--light)')+';white-space:nowrap">'+fmt(tot)+'</span></div>'+det(function(d){ return d.porGrupo[g] || 0; })+'</div>';
+  }).join('')+'</div>';
+  var totalF = D.reduce(function(a, d){ return a + d.total; }, 0);
+  var tit = ver === 'dos' ? ' · LOS DOS' : ' · LOCAL '+ver;
+  h += '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0 10px;border-bottom:1px solid var(--border);margin-bottom:4px;gap:8px;flex-wrap:wrap">'+
+    '<span style="font-size:.72rem;color:var(--gray)">'+(o.cat === 'todas' ? 'Total período' : 'Total '+escBaja(nom(o.cat))+' · <span style="text-decoration:underline;cursor:pointer" onclick="selEgCat(\'todas\')">ver todos</span>')+tit+det(function(d){ return d.total; })+'</span>'+
+    '<span style="font-family:Oswald,sans-serif;font-size:1.1rem;color:var(--red)">'+fmt(totalF)+'</span></div>';
+  var filas = [];
+  D.forEach(function(d){ d.filas.forEach(function(f){ filas.push({ l: d.local, f: f }); }); });
+  filas.sort(function(a, b){ return (b.f.fecha > a.f.fecha ? 1 : b.f.fecha < a.f.fecha ? -1 : 0) || (new Date(b.f.ts) - new Date(a.f.ts)); });
+  if(!filas.length){ box.innerHTML = h+'<div style="padding:16px;text-align:center;color:var(--gray);font-size:.8rem">Sin egresos para el filtro seleccionado</div>'; return; }
+  h += '<div class="egreso-list">';
+  filas.slice(0, 400).forEach(function(x){
+    var f = x.f, sin = f.rubro.charAt(0) === '!', rub = sin ? f.rubro.slice(1) : f.rubro;
+    var tag = '<span style="font-family:Oswald,sans-serif;font-size:.58rem;padding:1px 6px;border-radius:3px;letter-spacing:1px;white-space:nowrap;background:'+(x.l === 2 ? 'rgba(56,189,248,.15)' : 'rgba(245,194,0,.15)')+';color:'+C[x.l]+'">LOCAL '+x.l+'</span>';
+    h += '<div class="egreso-row">'+
+      '<span class="egreso-fecha">'+escBaja(f.fecha)+'</span>'+
+      '<span class="egreso-prov"><div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap"><span style="font-size:.7rem">'+f.icono+'</span><span>'+escBaja(f.concepto)+'</span>'+tag+'</div>'+
+        (rub ? '<div style="font-size:.64rem;margin-top:1px;color:'+(sin ? '#e74c3c;font-weight:700' : 'var(--gold)')+'">'+escBaja(rub)+'</div>' : '')+
+        (f.nota ? '<div style="color:var(--gray);font-size:.7rem;margin-top:1px">'+escBaja(f.nota)+'</div>' : '')+
+        (f.responsable ? '<div style="font-size:.65rem;color:var(--gray);margin-top:1px">Registró: '+escBaja(f.responsable)+'</div>' : '')+'</span>'+
+      '<span class="egreso-medio">'+escBaja(f.medio)+(f.mp ? ' <span style="color:var(--green)">✅ en MP</span>' : '')+'</span>'+
+      '<span class="egreso-monto">−'+fmt(f.monto)+'</span>'+
+      '<span style="font-size:.58rem;color:var(--gray);text-align:center" title="Se borra entrando a LOCAL '+x.l+'">borrar en<br>Local '+x.l+'</span>'+
+    '</div>';
+  });
+  h += '</div>';
+  if(filas.length > 400) h += '<div style="font-size:.7rem;color:var(--gray);padding:8px 0">Se muestran los 400 más nuevos de '+filas.length+'. Para ver todos, elegí un período más corto o un solo local.</div>';
+  h += '<div style="font-size:.68rem;color:var(--gray);margin:8px 0 10px">El CSV / PDF y los resúmenes por proveedor y por rubro se ven entrando a cada local.</div>';
+  box.innerHTML = h;
+}
+(function(){
+  if(typeof renderEgresos !== 'function') return;
+  var orig = renderEgresos;
+  renderEgresos = function(){
+    var r = orig.apply(this, arguments);
+    try{ pintarEgresosDos(); }catch(e){ console.error('Egresos de los dos', e); }
+    return r;
+  };
+})();
+
 // ── RESUMEN "LAS DOS" (admin) ────────────────────────────────────────────
 // Junta los números de Limay Rock 1 y 2 en una sola pantalla. Usa la misma
 // cuenta que el Inicio de cada local, así los números coinciden.
