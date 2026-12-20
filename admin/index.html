@@ -2997,6 +2997,9 @@ html.suc2 #sp-pasarL2,html.suc2 [onclick="switchTab('delivery')"],html.suc2 #est
 .lr-suc-sel button.on1{border-color:#F4B400;color:#F4B400;background:rgba(244,180,0,.1)}
 .lr-suc-sel button.on2{border-color:#38bdf8;color:#38bdf8;background:rgba(56,189,248,.1)}
 .lr-suc-sel button.ld{flex:.7;border-color:rgba(46,204,113,.6);color:var(--green)}
+.lr-suc-sel2{display:block}
+.lr-suc-sel2 .lr-suc-todo{display:block;width:100%;border-color:rgba(46,204,113,.6);color:var(--green);font-size:1.3rem;font-weight:700;letter-spacing:6px;padding:10px;margin-bottom:6px}
+.lr-suc-sel2 .lr-suc-fila{display:flex;gap:6px}
 
 @media(max-width:700px){ .logo-wrap{padding-left:8px} }
 /* El logo nuevo (logo-barra.png) es mucho más ancho que el anterior
@@ -41215,9 +41218,10 @@ function htmlPrioridadDelivery(repartidores){
       if(window.__lrEsPanelAdmin){
         // En el link del admin (y la app LR Admin) se elige qué local ver.
         d.className = 'lr-suc-sel';
-        d.innerHTML = '<button class="'+(window.__lrSucursal===1?'on1':'')+'" onclick="cambiarSucursalAdmin(1)">🏪 LIMAY ROCK 1</button>'+
-          '<button class="'+(window.__lrSucursal===2?'on2':'')+'" onclick="cambiarSucursalAdmin(2)">🏪 LIMAY ROCK 2</button>'+
-          '<button class="ld" onclick="verLosDosLocales()">📊 LOS DOS LOCALES</button>';
+        d.className = 'lr-suc-sel lr-suc-sel2';
+        d.innerHTML = '<button class="lr-suc-todo" onclick="verLosDosLocales()">LIMAY ROCK</button>'+
+          '<div class="lr-suc-fila"><button class="'+(window.__lrSucursal===1?'on1':'')+'" onclick="cambiarSucursalAdmin(1)">🏪 LOCAL 1 · Pascual Puente</button>'+
+          '<button class="'+(window.__lrSucursal===2?'on2':'')+'" onclick="cambiarSucursalAdmin(2)">🏪 LOCAL 2 · Mendoza</button></div>';
       } else {
         // Abierto desde la caja: solo se muestra de qué local es.
         d.innerHTML = '<span class="lr-suc-badge" style="margin:0 0 8px">'+window.__lrSucNombre+' · '+window.__lrSucCalle+'</span>';
@@ -41591,7 +41595,8 @@ function pintarInicioDos(){
     '<div style="max-width:1400px;margin:0 auto">';
   // Botones de arriba: LOS DOS (esta pantalla) / solo un local
   var bt = function(t, oc, c, on){ return '<button onclick="'+oc+'" style="flex:1;min-width:150px;background:'+(on?'rgba(46,204,113,.08)':'none')+';border:1.5px solid '+c+';color:'+c+';border-radius:6px;padding:9px;font-family:Oswald,sans-serif;font-size:.8rem;letter-spacing:1px;cursor:pointer">'+t+'</button>'; };
-  h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">'+bt('🏪 SOLO LIMAY ROCK 1', 'verSoloUnLocal(1)', C1)+bt('🏪 SOLO LIMAY ROCK 2', 'verSoloUnLocal(2)', C2)+bt('📊 LOS DOS', 'pintarInicioDos()', 'var(--green)', true)+'</div>';
+  h += '<button onclick="pintarInicioDos()" style="display:block;width:100%;background:rgba(46,204,113,.1);border:2px solid var(--green);color:var(--green);border-radius:10px;padding:12px;font-family:Oswald,sans-serif;font-size:1.5rem;font-weight:700;letter-spacing:6px;cursor:pointer;margin-bottom:8px">LIMAY ROCK</button>'+
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">'+bt('🏪 LOCAL 1 · Pascual Puente', 'verSoloUnLocal(1)', C1)+bt('🏪 LOCAL 2 · Mendoza', 'verSoloUnLocal(2)', C2)+'</div>';
   // Totales de los dos
   var tc = function(t, v, col){ return '<div style="background:#0f1a12;border:1px solid rgba(46,204,113,.35);border-radius:7px;padding:8px;text-align:center"><div style="'+lab+';color:var(--green)">'+t+'</div><div style="'+big+';font-size:1.1rem;color:'+(col||'var(--white)')+'">'+v+'</div></div>'; };
   var nd = '<span style="font-size:.75rem;color:var(--gray)">⏳</span>';
@@ -41666,7 +41671,7 @@ function pintarInicioDos(){
   };
   h += '<div class="i2split">'+columna(A)+columna(B)+'</div>'+
     '<div style="display:flex;justify-content:center;gap:8px;margin:12px 0 30px"><button onclick="abrirLasDos()" style="background:none;border:1px solid var(--border);color:var(--light);border-radius:5px;padding:7px 12px;font-size:.74rem;cursor:pointer">📅 Comparar por período</button></div>'+
-    '<div style="'+sub+';text-align:center;margin:-20px 0 30px">Se actualiza solo cada 5 segundos. Para cargar algo, entrá a cada local con "SOLO LIMAY ROCK 1 / 2".</div></div>';
+    '<div style="'+sub+';text-align:center;margin:-20px 0 30px">Se actualiza solo cada 5 segundos. Para cargar algo, entrá a cada local con LOCAL 1 o LOCAL 2.</div></div>';
   ov.innerHTML = h;
   ov.scrollTop = y;
 }
