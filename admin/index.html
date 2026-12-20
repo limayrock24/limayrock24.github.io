@@ -41520,6 +41520,20 @@ window.__lrResumenVivo = function(){
     margen: mg.margenBruto || 0, margenPct: mg.revConCosto > 0 ? Math.round(mg.margenBruto / mg.revConCosto * 100) : 0,
     comparable: suma(hoy, ahora), semanaPasada: suma(new Date(hoy.getTime() - 7*86400000), ahora - 7*86400000),
     diaPasado: new Date(ahora - 7*86400000).toLocaleDateString('es-AR', { weekday: 'long' }) };
+  r.hoy.ticket = sinF.length ? Math.round(sinF.reduce(function(a, v){ return a + (v.total - (v.recargo||0)); }, 0) / sinF.length) : 0;
+  var hoyStr = fechaLocalStr();
+  var egH = getEgresos().filter(function(e){ return e.fecha === hoyStr; });
+  r.hoy.egresos = egH.reduce(function(a, e){ return a + (e.monto||0); }, 0);
+  r.hoy.egresosN = egH.length;
+  r.hoy.resultado = r.hoy.neto - r.hoy.egresos;
+  try{
+    var als = getStockAlerts().filter(function(a){ return !a.resuelta; });
+    var sin = als.filter(function(a){ return a.tipo === 'sin'; });
+    var sf = saldosDeFiados(), fp = getFiados().filter(function(f){ return saldoFiado(f, sf) > 0; });
+    r.alertas = { sinStock: sin.length, sinStockNombres: sin.slice(0, 3).map(function(a){ return a.nombre; }).join(', ') + (sin.length > 3 ? '…' : ''),
+      pocoStock: als.filter(function(a){ return a.tipo === 'poco'; }).length,
+      fiadosN: fp.length, fiadosTotal: fp.reduce(function(a, f){ return a + saldoFiado(f, sf); }, 0) };
+  }catch(e){ r.alertas = {}; }
   r.debe = getPrestamosPendientePorQuien();      // lo que este local tiene que devolver
   r.leDeben = getPrestamosPorCobrarPorQuien();   // lo que le deben a este local
   try{ r.avisos = alertasTablero(); }catch(e){ r.avisos = []; }
@@ -41567,95 +41581,92 @@ function pintarInicioDos(){
   var A = _i2Resumen(1), B = _i2Resumen(2);
   var C1 = '#F4B400', C2 = '#38bdf8';
   var cuenta = { 1: 'Mercado Pago', 2: 'Cuenta digital' };
-  var esp = function(r){ return '<span style="color:var(--gray);font-size:.8rem">⏳ cargando…</span>'; };
-  var v = function(r, f){ return r.listo ? f(r) : esp(r); };
-  var tot = function(f){ return (A.listo && B.listo) ? fmt(f(A) + f(B)) : '<span style="color:var(--gray);font-size:.8rem">⏳</span>'; };
-  var td = 'padding:9px 10px;text-align:center;background:var(--card);border-radius:6px';
-  var big = 'font-family:Oswald,sans-serif;font-size:1.05rem;font-weight:700';
-  var sub = 'font-size:.62rem;color:var(--gray)';
-  var btn = function(t, oc, c){ return '<button onclick="'+oc+'" style="flex:1;min-width:150px;background:none;border:1.5px solid '+(c||'var(--border)')+';color:'+(c||'var(--light)')+';border-radius:6px;padding:9px;font-family:Oswald,sans-serif;font-size:.8rem;letter-spacing:1px;cursor:pointer">'+t+'</button>'; };
-  var h = '<div style="max-width:1000px;margin:0 auto">';
-  h += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">'+
-    '<div style="font-family:Oswald,sans-serif;font-size:1.2rem;letter-spacing:2px;color:var(--green)">📊 LOS DOS LOCALES <span style="font-size:.7rem;color:var(--gray);letter-spacing:1px">· en vivo</span></div>'+
-    '<button onclick="abrirLasDos()" style="background:none;border:1px solid var(--border);color:var(--light);border-radius:5px;padding:6px 10px;font-size:.72rem;cursor:pointer">📅 Comparar por período</button></div>'+
-    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">'+btn('🏪 LIMAY ROCK 1 · ver detalle', 'verSoloUnLocal(1)', C1)+btn('🏪 LIMAY ROCK 2 · ver detalle', 'verSoloUnLocal(2)', C2)+'</div>';
-  // ── La plata
-  var fila = function(t, f, sf){
-    return '<tr><td style="'+td+';text-align:left;font-family:Oswald,sans-serif;font-size:.66rem;letter-spacing:1px;color:var(--gray)">'+t+'</td>'+
-      '<td style="'+td+'">'+v(A, function(r){ return '<div style="'+big+'">'+fmt(f(r))+'</div>'+(sf ? '<div style="'+sub+'">'+sf(r)+'</div>' : ''); })+'</td>'+
-      '<td style="'+td+'">'+v(B, function(r){ return '<div style="'+big+'">'+fmt(f(r))+'</div>'+(sf ? '<div style="'+sub+'">'+sf(r)+'</div>' : ''); })+'</td>'+
-      '<td style="'+td+'"><div style="'+big+';color:var(--green)">'+tot(f)+'</div></td></tr>';
-  };
-  var porCaja = function(r){ return r.plata.porCaja ? 'Caja 1 '+fmt(r.plata.porCaja[1])+' · Caja 2 '+fmt(r.plata.porCaja[2]) : ''; };
-  var dig = function(r){ return r.plata.digitalIncompleto ? 0 : r.plata.digital; };
-  h += '<div style="font-family:Oswald,sans-serif;font-size:.72rem;letter-spacing:2px;color:var(--gray);margin:4px 0 4px">💰 LA PLATA</div>'+
-    '<div style="overflow-x:auto"><table style="width:100%;border-collapse:separate;border-spacing:5px;min-width:520px">'+
-    '<tr><th></th><th style="font-family:Oswald,sans-serif;font-size:.66rem;letter-spacing:2px;color:'+C1+'">LIMAY 1</th><th style="font-family:Oswald,sans-serif;font-size:.66rem;letter-spacing:2px;color:'+C2+'">LIMAY 2</th><th style="font-family:Oswald,sans-serif;font-size:.66rem;letter-spacing:2px;color:var(--green)">TOTAL</th></tr>'+
-    fila('💵 EFECTIVO EN CAJA', function(r){ return r.plata.efectivoCaja; }, porCaja)+
-    fila('💰 EFECTIVO AFUERA', function(r){ return r.plata.fuera; })+
-    '<tr><td style="'+td+';text-align:left;font-family:Oswald,sans-serif;font-size:.66rem;letter-spacing:1px;color:var(--gray)">📲 CUENTA DIGITAL</td>'+
-      [A, B].map(function(r){ return '<td style="'+td+'">'+v(r, function(x){ return x.plata.digitalIncompleto ? '<div style="color:var(--gold);font-size:.75rem">⏳ calculando…</div>' : '<div style="'+big+';color:#1e90ff">'+fmt(x.plata.digital)+'</div><div style="'+sub+'">'+cuenta[x.local]+'</div>'; })+'</td>'; }).join('')+
-      '<td style="'+td+'"><div style="'+big+';color:#1e90ff">'+((A.listo && B.listo && !A.plata.digitalIncompleto && !B.plata.digitalIncompleto) ? fmt(dig(A) + dig(B)) : '⏳')+'</div></td></tr>'+
-    '<tr><td style="'+td+';text-align:left;font-family:Oswald,sans-serif;font-size:.66rem;letter-spacing:1px;color:var(--gray)">🏦 TOTAL</td>'+
-      [A, B].map(function(r){ return '<td style="'+td+'">'+v(r, function(x){ return x.plata.digitalIncompleto ? '⏳' : '<div style="'+big+'">'+fmt(x.plata.efectivoCaja + x.plata.fuera + x.plata.digital)+'</div>'; })+'</td>'; }).join('')+
-      '<td style="'+td+'"><div style="'+big+';font-size:1.25rem">'+((A.listo && B.listo && !A.plata.digitalIncompleto && !B.plata.digitalIncompleto) ? fmt(A.plata.efectivoCaja + A.plata.fuera + A.plata.digital + B.plata.efectivoCaja + B.plata.fuera + B.plata.digital) : '⏳')+'</div></td></tr>'+
-    '</table></div>';
-  // ── Lo que se deben entre locales
-  if(A.listo && B.listo){
+  var calle = { 1: 'PASCUAL PUENTE', 2: 'MENDOZA' };
+  var big = 'font-family:Oswald,sans-serif;font-weight:700';
+  var lab = 'font-family:Oswald,sans-serif;font-size:.6rem;letter-spacing:1px;color:var(--gray);text-transform:uppercase';
+  var sub = 'font-size:.6rem;color:var(--gray)';
+  var ambos = A.listo && B.listo;
+  var completo = function(r){ return r.listo && !r.plata.digitalIncompleto; };
+  var h = '<style>#lrInicioDos .i2split{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media(max-width:820px){#lrInicioDos .i2split{grid-template-columns:1fr}#lrInicioDos .i2tot{grid-template-columns:1fr 1fr!important}}</style>'+
+    '<div style="max-width:1400px;margin:0 auto">';
+  // Botones de arriba: LOS DOS (esta pantalla) / solo un local
+  var bt = function(t, oc, c, on){ return '<button onclick="'+oc+'" style="flex:1;min-width:150px;background:'+(on?'rgba(46,204,113,.08)':'none')+';border:1.5px solid '+c+';color:'+c+';border-radius:6px;padding:9px;font-family:Oswald,sans-serif;font-size:.8rem;letter-spacing:1px;cursor:pointer">'+t+'</button>'; };
+  h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">'+bt('🏪 SOLO LIMAY ROCK 1', 'verSoloUnLocal(1)', C1)+bt('🏪 SOLO LIMAY ROCK 2', 'verSoloUnLocal(2)', C2)+bt('📊 LOS DOS', 'pintarInicioDos()', 'var(--green)', true)+'</div>';
+  // Totales de los dos
+  var tc = function(t, v, col){ return '<div style="background:#0f1a12;border:1px solid rgba(46,204,113,.35);border-radius:7px;padding:8px;text-align:center"><div style="'+lab+';color:var(--green)">'+t+'</div><div style="'+big+';font-size:1.1rem;color:'+(col||'var(--white)')+'">'+v+'</div></div>'; };
+  var nd = '<span style="font-size:.75rem;color:var(--gray)">⏳</span>';
+  h += '<div class="i2tot" style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:8px">'+
+    tc('💵 Efectivo en caja · los dos', ambos ? fmt(A.plata.efectivoCaja + B.plata.efectivoCaja) : nd, 'var(--green)')+
+    tc('💰 Efectivo afuera', ambos ? fmt(A.plata.fuera + B.plata.fuera) : nd)+
+    tc('📲 Cuentas digitales', (completo(A) && completo(B)) ? fmt(A.plata.digital + B.plata.digital) : nd, '#1e90ff')+
+    tc('🏦 Total los dos', (completo(A) && completo(B)) ? fmt(A.plata.efectivoCaja + A.plata.fuera + A.plata.digital + B.plata.efectivoCaja + B.plata.fuera + B.plata.digital) : nd)+
+    tc('💰 Neto hoy los dos', ambos ? fmt(A.hoy.neto + B.hoy.neto) : nd, 'var(--green)')+
+  '</div>';
+  // Lo que se deben entre locales
+  if(ambos){
     var entre = function(mapa, re){ var t = 0; Object.keys(mapa || {}).forEach(function(k){ if(re.test(String(k).replace(/\s+/g, ' '))) t += mapa[k]; }); return t; };
     var l2debe = Math.max(entre(B.debe, /limay\s*(rock\s*)?1\b/i), entre(A.leDeben, /limay\s*(rock\s*)?2\b/i));
     var l1debe = Math.max(entre(A.debe, /limay\s*(rock\s*)?2\b/i), entre(B.leDeben, /limay\s*(rock\s*)?1\b/i));
-    var txt = [];
-    if(l2debe > 0) txt.push('<b>Limay 2 le debe '+fmt(l2debe)+' a Limay 1</b>');
-    if(l1debe > 0) txt.push('<b>Limay 1 le debe '+fmt(l1debe)+' a Limay 2</b>');
-    h += '<div style="background:#0b1318;border:1px dashed rgba(56,189,248,.5);border-radius:6px;padding:7px 12px;font-size:.78rem;color:'+C2+';margin:2px 0 6px">🔁 Entre locales: '+(txt.length ? txt.join(' · ') : 'no se deben nada')+'</div>';
+    if(l2debe > 0 || l1debe > 0){
+      var txt = []; if(l2debe > 0) txt.push('<b>Limay 2 le debe '+fmt(l2debe)+' a Limay 1</b>'); if(l1debe > 0) txt.push('<b>Limay 1 le debe '+fmt(l1debe)+' a Limay 2</b>');
+      h += '<div style="background:#0b1318;border:1px dashed rgba(56,189,248,.5);border-radius:6px;padding:7px 12px;font-size:.78rem;color:'+C2+';margin-bottom:10px">🔁 Entre locales: '+txt.join(' · ')+'</div>';
+    }
   }
-  // ── Cajas abiertas
-  var turnos = [];
-  [A, B].forEach(function(r){ if(r.listo) (r.turnos || []).forEach(function(t){ turnos.push({ r: r, t: t }); }); });
-  h += '<div style="font-family:Oswald,sans-serif;font-size:.72rem;letter-spacing:2px;color:var(--gray);margin:12px 0 6px">🟢 CAJAS ABIERTAS AHORA · '+((A.listo && B.listo) ? turnos.length : '…')+'</div>';
-  if(A.listo && B.listo && !turnos.length) h += '<div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:10px 14px;color:var(--gray);font-size:.82rem">⚪ No hay ninguna caja abierta</div>';
-  turnos.forEach(function(x){
-    var r = x.r, t = x.t, c = r.local === 2 ? C2 : C1;
-    var caja = (r.plata.varias || r.local === 1) ? ' · CAJA '+t.caja : ' · CAJA '+t.caja;
-    var bx = function(lbl, val, col, s2){ return '<div style="background:var(--dark);border-radius:5px;padding:6px 8px;text-align:center"><div style="'+sub+';text-transform:uppercase;letter-spacing:1px">'+lbl+'</div><div style="'+big+';color:'+(col||'var(--white)')+'">'+val+'</div>'+(s2 ? '<div style="'+sub+'">'+s2+'</div>' : '')+'</div>'; };
-    var vivo = t.latido && (Date.now() - t.latido) < 3*60000;
-    h += '<div style="border:1px solid '+(r.local === 2 ? 'rgba(56,189,248,.5)' : 'rgba(46,204,113,.45)')+';border-radius:8px;padding:10px 12px;margin-bottom:8px;background:'+(r.local === 2 ? '#0b1318' : '#0d140f')+'">'+
-      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px"><div>'+
-        '<span style="font-family:Oswald,sans-serif;font-weight:700;padding:2px 8px;border-radius:4px;background:'+c+';color:#000;font-size:.82rem;margin-right:6px">LIMAY '+r.local+caja+'</span>'+
-        '<b>'+escBaja(t.nombre)+'</b> <span style="'+sub+'">· '+escBaja(t.turno)+' · desde '+new Date(t.inicio).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit',hour12:false})+' · abrió con '+fmt(t.efectivoInicial)+(t.equipo ? ' · 🖥 '+escBaja(t.equipo)+(vivo ? '' : ' <span style="color:var(--red)">(sin señal)</span>') : '')+'</span></div>'+
-        '<span class="turnoVivoClock" data-inicio="'+new Date(t.inicio).getTime()+'" style="font-family:Oswald,sans-serif;color:'+c+'">--:--</span></div>'+
-      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px">'+
-        bx('Ventas', fmt(t.total), null, t.ventas+' venta'+(t.ventas === 1 ? '' : 's'))+bx('Efectivo', fmt(t.efectivo), 'var(--green)')+bx(r.local === 2 ? 'Transferencia' : 'Mercado Pago', fmt(t.transfer), '#1e90ff')+bx('Posnet', fmt(t.debito), 'var(--gold)')+bx('Debería haber', fmt(t.deberia), 'var(--green)')+
-      '</div></div>';
-  });
-  // ── Hoy
-  var kh = function(r, c){
-    if(!r.listo) return '<div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:10px 12px">'+esp(r)+'</div>';
+  // Una columna por local, con la misma visual del Inicio
+  var columna = function(r){
+    var c = r.local === 2 ? C2 : C1;
+    var x = '<div style="border:1.5px solid '+(r.local === 2 ? 'rgba(56,189,248,.55)' : 'rgba(245,194,0,.5)')+';border-radius:10px;padding:10px;min-width:0">'+
+      '<div style="text-align:center;'+big+';font-size:1.1rem;letter-spacing:3px;color:'+c+';margin:2px 0 10px">🏪 LIMAY ROCK '+r.local+'<div style="font-size:.62rem;color:var(--gray);letter-spacing:2px;font-weight:400">'+calle[r.local]+'</div></div>';
+    if(!r.listo) return x + '<div style="color:var(--gray);text-align:center;padding:30px 0">⏳ Cargando '+(r.local === 2 ? 'Limay Rock 2' : 'Limay Rock 1')+'…</div></div>';
+    var p = r.plata;
+    var cel = function(t, v, col, s2){ return '<div style="background:var(--card);border:1px solid var(--border);border-radius:6px;padding:7px 6px;text-align:center;min-width:0"><div style="'+lab+'">'+t+'</div><div style="'+big+';font-size:1rem;color:'+(col||'var(--white)')+'">'+v+'</div>'+(s2 ? '<div style="'+sub+'">'+s2+'</div>' : '')+'</div>'; };
+    x += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px;margin-bottom:8px">'+
+      cel('💵 Efectivo en caja', fmt(p.efectivoCaja), 'var(--green)', p.porCaja ? 'Caja 1 '+fmt(p.porCaja[1])+' · Caja 2 '+fmt(p.porCaja[2]) : '')+
+      cel('💰 Efectivo afuera', fmt(p.fuera))+
+      cel('📲 '+cuenta[r.local], p.digitalIncompleto ? '⏳' : fmt(p.digital), '#1e90ff')+
+      cel('🏦 Total', p.digitalIncompleto ? '⏳' : fmt(p.efectivoCaja + p.fuera + p.digital))+'</div>';
+    // Cajas: las abiertas y, si hay dos cajas, la que esté libre
+    var cajas = (r.turnos || []).slice();
+    var libres = p.varias ? [1, 2].filter(function(n){ return !cajas.some(function(t){ return t.caja === n; }); }) : [];
+    cajas.forEach(function(t){
+      var vivo = t.latido && (Date.now() - t.latido) < 3*60000;
+      var m3 = function(t2, v, col){ return '<div style="background:var(--dark);border-radius:5px;padding:5px;text-align:center"><div style="'+lab+';font-size:.55rem">'+t2+'</div><div style="'+big+';font-size:.9rem;color:'+col+'">'+v+'</div></div>'; };
+      x += '<div style="border:1px solid '+(r.local === 2 ? 'rgba(56,189,248,.5)' : 'rgba(46,204,113,.45)')+';border-radius:8px;padding:8px 10px;margin-bottom:8px;background:'+(r.local === 2 ? '#0b1318' : '#0d140f')+'">'+
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;font-size:.74rem"><div><span style="'+big+';padding:1px 7px;border-radius:4px;background:'+c+';color:#000;font-size:.78rem;margin-right:5px">CAJA '+t.caja+'</span><b>'+escBaja(t.nombre)+'</b> <span style="color:var(--gray)">· '+escBaja(t.turno)+' · desde '+new Date(t.inicio).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit',hour12:false})+' · abrió con '+fmt(t.efectivoInicial)+(t.equipo ? ' · 🖥 '+escBaja(t.equipo)+(vivo ? '' : ' <span style="color:var(--red)">(sin señal)</span>') : '')+'</span></div>'+
+        '<span class="turnoVivoClock" data-inicio="'+new Date(t.inicio).getTime()+'" style="font-family:Oswald,sans-serif;color:var(--gold)">--:--</span></div>'+
+        '<div style="display:flex;justify-content:space-between;background:var(--dark);border-radius:5px;padding:6px 8px;margin-bottom:5px"><span style="'+lab+'">🛒 Ventas de este turno</span><b style="'+big+';font-size:.9rem">'+fmt(t.total)+' · '+t.ventas+' venta'+(t.ventas === 1 ? '' : 's')+'</b></div>'+
+        '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-bottom:5px">'+m3('💵 Efectivo', fmt(t.efectivo), 'var(--green)')+m3('📲 '+cuenta[r.local], fmt(t.transfer), '#1e90ff')+m3('💳 Posnet', fmt(t.debito), 'var(--gold)')+'</div>'+
+        '<div style="display:flex;justify-content:space-between;background:var(--dark);border-radius:5px;padding:6px 8px"><span style="'+lab+'">💵 Debería haber en la caja '+t.caja+'</span><b style="'+big+';font-size:.9rem;color:var(--green)">'+fmt(t.deberia)+'</b></div></div>';
+    });
+    libres.forEach(function(n){
+      x += '<div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:.78rem"><span><span style="'+big+';padding:1px 7px;border-radius:4px;background:var(--dark);color:var(--gray);font-size:.78rem;margin-right:5px">CAJA '+n+'</span><span style="color:var(--gray)">⚪ Sin turno abierto</span></span><span style="color:var(--gray)">Quedó en el cajón: <b style="color:var(--white)">'+fmt(p.porCaja ? p.porCaja[n] : 0)+'</b></span></div>';
+    });
+    if(!cajas.length && !libres.length) x += '<div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:9px 12px;margin-bottom:8px;color:var(--gray);font-size:.8rem">⚪ No hay ningún turno abierto en este momento</div>';
+    // Neto cobrado hoy y el resto del día
     var hd = r.hoy, pct = hd.semanaPasada > 0 ? Math.round((hd.comparable - hd.semanaPasada) / hd.semanaPasada * 100) : null;
-    return '<div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:10px 12px">'+
-      '<div style="font-family:Oswald,sans-serif;font-size:.64rem;letter-spacing:2px;color:'+c+'">LIMAY '+r.local+' · NETO COBRADO HOY</div>'+
-      '<div style="font-family:Oswald,sans-serif;font-size:1.35rem;font-weight:700;color:var(--green)">'+fmt(hd.neto)+'</div>'+
-      '<div style="'+sub+'">'+hd.ventas+' ventas'+(pct === null ? '' : ' · <span style="color:'+(pct >= 0 ? 'var(--green)' : '#f87171')+'">'+(pct >= 0 ? '▲ ' : '▼ ')+Math.abs(pct)+'%</span> vs el '+hd.diaPasado+' pasado a esta hora')+'</div>'+
-      '<div style="'+sub+';margin-top:4px">Efectivo '+fmt(hd.efectivo)+' · '+(r.local === 2 ? 'Transf.' : 'MP')+' '+fmt(hd.transfer)+' · Posnet '+fmt(hd.debito)+'</div>'+
-      '<div style="font-size:.74rem;color:var(--light);margin-top:4px">📈 Ganancia de lo vendido: <b style="color:var(--green)">'+fmt(hd.margen)+'</b> <span style="'+sub+'">('+hd.margenPct+'%)</span></div></div>';
+    x += '<div style="background:#0f1a12;border:1px solid rgba(46,204,113,.35);border-radius:8px;padding:9px;text-align:center;margin-bottom:8px">'+
+      '<div style="'+lab+'">💰 Neto cobrado hoy</div><div style="'+big+';font-size:1.5rem;color:var(--green)">'+fmt(hd.neto)+'</div>'+
+      '<div style="'+sub+'">'+hd.ventas+' ventas · ticket '+fmt(hd.ticket)+(pct === null ? '' : ' · <span style="color:'+(pct >= 0 ? 'var(--green)' : '#f87171')+'">'+(pct >= 0 ? '▲ ' : '▼ ')+Math.abs(pct)+'%</span> vs el '+hd.diaPasado+' pasado')+'</div>'+
+      '<div style="'+sub+';margin-top:2px">📈 Ganancia de lo vendido: <b style="color:var(--green)">'+fmt(hd.margen)+'</b> ('+hd.margenPct+'%)</div></div>';
+    var kk = function(t, v, col, s2, rojo){ return '<div style="background:'+(rojo?'#1a0d0d':'var(--card)')+';border:1px solid '+(rojo?'rgba(210,32,31,.4)':'var(--border)')+';border-radius:7px;padding:8px 10px;min-width:0"><div style="'+lab+'">'+t+'</div><div style="'+big+';font-size:1.15rem;color:'+col+'">'+v+'</div>'+(s2 ? '<div style="'+sub+'">'+s2+'</div>' : '')+'</div>'; };
+    x += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px">'+
+      kk('💵 Efectivo', fmt(hd.efectivo), 'var(--green)')+kk('📲 '+cuenta[r.local], fmt(hd.transfer), '#1e90ff')+
+      kk('💳 Posnet neto', fmt(hd.debito), 'var(--gold)')+kk('💸 Egresos hoy', fmt(hd.egresos), hd.egresos > 0 ? 'var(--red)' : 'var(--white)', hd.egresosN+' pago'+(hd.egresosN === 1 ? '' : 's'), hd.egresos > 0)+'</div>'+
+      kk((hd.resultado >= 0 ? '🟢' : '🔴')+' Resultado del día', fmt(hd.resultado), hd.resultado >= 0 ? 'var(--green)' : 'var(--red)', 'ingresos − egresos del día', hd.resultado < 0);
+    // Alertas del local
+    var al = r.alertas || {}, ls = [];
+    if(al.sinStock) ls.push(['r', '🔴 '+al.sinStock+' SIN STOCK'+(al.sinStockNombres ? ' — '+escBaja(al.sinStockNombres) : '')]);
+    if(al.pocoStock) ls.push(['y', '🟡 '+al.pocoStock+' con poco stock']);
+    if(al.fiadosN) ls.push(['y', '💳 '+al.fiadosN+' fiados pendientes — '+fmt(al.fiadosTotal)]);
+    (r.avisos || []).forEach(function(a){ ls.push([a.n === 'rojo' ? 'r' : a.n === 'amarillo' ? 'y' : 'i', a.t]); });
+    var est = { r: 'background:#1a0d0d;border:1px solid rgba(210,32,31,.45);color:#f87171', y: 'background:#1a160a;border:1px solid rgba(245,194,0,.4);color:var(--gold)', i: 'background:var(--card);border:1px solid var(--border);color:var(--light)' };
+    x += '<div style="font-family:Oswald,sans-serif;font-size:.64rem;letter-spacing:2px;color:var(--gold);margin:10px 0 5px">⚠ ALERTAS</div>'+
+      (ls.length ? ls.map(function(a){ return '<div style="border-radius:5px;padding:6px 9px;font-size:.7rem;margin-bottom:5px;'+est[a[0]]+'">'+a[1]+'</div>'; }).join('') : '<div style="font-size:.74rem;color:var(--green)">✅ Todo en orden</div>');
+    return x + '</div>';
   };
-  h += '<div style="font-family:Oswald,sans-serif;font-size:.72rem;letter-spacing:2px;color:var(--gray);margin:12px 0 6px">📈 HOY</div>'+
-    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:8px">'+kh(A, C1)+kh(B, C2)+
-    '<div style="background:#0f1a12;border:1px solid rgba(46,204,113,.35);border-radius:8px;padding:10px 12px"><div style="font-family:Oswald,sans-serif;font-size:.64rem;letter-spacing:2px;color:var(--green)">LOS DOS · NETO COBRADO HOY</div>'+
-      '<div style="font-family:Oswald,sans-serif;font-size:1.5rem;font-weight:700;color:var(--green)">'+((A.listo && B.listo) ? fmt(A.hoy.neto + B.hoy.neto) : '⏳')+'</div>'+
-      ((A.listo && B.listo) ? '<div style="'+sub+'">'+(A.hoy.ventas + B.hoy.ventas)+' ventas</div><div style="font-size:.74rem;color:var(--light);margin-top:4px">📈 Ganancia de lo vendido: <b style="color:var(--green)">'+fmt(A.hoy.margen + B.hoy.margen)+'</b></div>' : '')+'</div>'+
-    '</div>';
-  // ── Avisos de los dos
-  var av = [];
-  [A, B].forEach(function(r){ if(r.listo) (r.avisos || []).forEach(function(a){ av.push({ r: r.local, a: a }); }); });
-  var col = { rojo: '#f87171', amarillo: 'var(--gold)', info: 'var(--light)' };
-  h += '<div style="font-family:Oswald,sans-serif;font-size:.72rem;letter-spacing:2px;color:var(--gray);margin:12px 0 6px">📋 AVISOS · '+av.length+'</div>'+
-    '<div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:6px 12px">'+
-    (av.length ? av.sort(function(x, y){ var o = { rojo: 0, amarillo: 1, info: 2 }; return (o[x.a.n] - o[y.a.n]) || (x.r - y.r); }).map(function(x){
-      return '<div style="font-size:.76rem;color:'+(col[x.a.n] || 'var(--light)')+';padding:5px 0;border-bottom:1px solid rgba(255,255,255,.05)"><span style="font-family:Oswald,sans-serif;font-size:.6rem;padding:1px 6px;border-radius:3px;margin-right:6px;background:'+(x.r === 2 ? 'rgba(56,189,248,.15)' : 'rgba(245,194,0,.15)')+';color:'+(x.r === 2 ? C2 : C1)+'">LIMAY '+x.r+'</span>'+x.a.t+'</div>';
-    }).join('') : '<div style="font-size:.78rem;color:var(--green);padding:5px 0">✅ Todo en orden</div>')+'</div>';
-  h += '<div style="'+sub+';text-align:center;margin:12px 0 30px">Se actualiza solo cada 5 segundos. Para cargar algo o ver el detalle, entrá a cada local con los botones de arriba.</div></div>';
+  h += '<div class="i2split">'+columna(A)+columna(B)+'</div>'+
+    '<div style="display:flex;justify-content:center;gap:8px;margin:12px 0 30px"><button onclick="abrirLasDos()" style="background:none;border:1px solid var(--border);color:var(--light);border-radius:5px;padding:7px 12px;font-size:.74rem;cursor:pointer">📅 Comparar por período</button></div>'+
+    '<div style="'+sub+';text-align:center;margin:-20px 0 30px">Se actualiza solo cada 5 segundos. Para cargar algo, entrá a cada local con "SOLO LIMAY ROCK 1 / 2".</div></div>';
   ov.innerHTML = h;
   ov.scrollTop = y;
 }
