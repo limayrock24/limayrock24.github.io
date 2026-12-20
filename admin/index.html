@@ -41217,7 +41217,7 @@ function htmlPrioridadDelivery(repartidores){
         d.className = 'lr-suc-sel';
         d.innerHTML = '<button class="'+(window.__lrSucursal===1?'on1':'')+'" onclick="cambiarSucursalAdmin(1)">🏪 LIMAY ROCK 1</button>'+
           '<button class="'+(window.__lrSucursal===2?'on2':'')+'" onclick="cambiarSucursalAdmin(2)">🏪 LIMAY ROCK 2</button>'+
-          '<button class="ld" onclick="abrirLasDos()">📊 LAS DOS</button>';
+          '<button class="ld" onclick="verLosDosLocales()">📊 LOS DOS LOCALES</button>';
       } else {
         // Abierto desde la caja: solo se muestra de qué local es.
         d.innerHTML = '<span class="lr-suc-badge" style="margin:0 0 8px">'+window.__lrSucNombre+' · '+window.__lrSucCalle+'</span>';
@@ -41467,6 +41467,212 @@ function reiniciarLimay2(){
     est.textContent = '⚠ ' + ((e && e.message) || e);
   });
 }
+// ── INICIO DE LOS DOS LOCALES (app del admin) ───────────────────────────
+// En el link del admin el Inicio muestra Limay 1 y Limay 2 juntos, en vivo.
+// El otro local se carga en un marco invisible (la misma página del admin con
+// el otro local) y cada local hace SUS cuentas con las mismas funciones que
+// usa su propio Inicio (__lrResumenVivo): los números son los mismos que se
+// ven entrando a cada local. Desde la caja no aparece: ahí se ve solo ese local.
+window.__lrResumenVivo = function(){
+  var s = window.__lrSync || {};
+  var r = { local: window.__lrSucursal === 2 ? 2 : 1, nombre: window.__lrSucNombre || '',
+    listo: !!(window.__lrCargaCompleta && window.__lrCargaCompleta()) && window.__lrSesionesDesdeNube === true };
+  if(!r.listo) return r;
+  var varias = hayVariasCajas();
+  var liq = calcularLiquidez();
+  r.plata = { efectivoCaja: liq.efectivoCaja, porCaja: liq.efectivoPorCaja || null, fuera: liq.efectivoFuera,
+    digital: liq.mercadoPago, digitalIncompleto: !!liq.mpIncompleto, varias: varias };
+  // Cajas abiertas (misma cuenta que las tarjetas del Inicio)
+  r.turnos = (window.__lrSesionesVigentes || []).filter(function(sv){ return sv && sv.turnoInicio && !sv.demo && !turnoYaCerrado(sv); }).map(function(sv){
+    var ini = new Date(sv.turnoInicio).getTime(), caja = cajaDe(sv);
+    var deSuCaja = function(x){ return !varias || cajaDe(x) === caja; };
+    var vs = VENTAS.filter(function(v){ return !v.anulada && !v.fiadoCarga && deSuCaja(v) && new Date(v.fecha).getTime() >= ini; });
+    var total = vs.reduce(function(a, v){ return a + (v.total - (v.recargo||0)); }, 0);
+    total += getCargasVirtuales().filter(function(c){ return deSuCaja(c) && new Date(c.fecha).getTime() >= ini; }).reduce(function(a, c){ return a + (c.ganancia||0); }, 0);
+    var m = { Efectivo: 0, Transferencia: 0, 'Débito': 0 };
+    vs.forEach(function(v){
+      if(v.medio === 'Mixto' && v.mixto){ m.Efectivo += (v.mixto.efectivo||0); m.Transferencia += (v.mixto.transferencia||0); m['Débito'] += (v.mixto.debito||0); }
+      else if(v.medio === 'Débito') m['Débito'] += (v.total||0) - (v.recargo||0);
+      else m[v.medio||'Otro'] = (m[v.medio||'Otro']||0) + (v.total||0) - (v.recargo||0);
+    });
+    return { nombre: sv.nombre, caja: caja, turno: sv.turno || '', inicio: sv.turnoInicio, efectivoInicial: sv.efectivoInicial || 0,
+      equipo: sv.equipo || '', latido: sv.latido || 0, ventas: vs.length, total: total, efectivo: m.Efectivo, transfer: m.Transferencia, debito: m['Débito'],
+      deberia: varias ? calcularLiquidez(caja).efectivoCaja : liq.efectivoCaja };
+  }).sort(function(a, b){ return a.caja - b.caja; });
+  // Hoy (misma cuenta que "Neto cobrado hoy")
+  var hoy = new Date(); hoy.setHours(0,0,0,0); var fin = new Date(); fin.setHours(23,59,59,999);
+  var vh = getVentasYFiadosDelDia(hoy.toDateString());
+  var med = { Efectivo: 0, Transferencia: 0, 'Débito': 0 };
+  vh.forEach(function(v){ if(v.fiadoCarga) return; if(v.medio === 'Mixto' && v.mixto){ med.Efectivo += (v.mixto.efectivo||0); med.Transferencia += (v.mixto.transferencia||0); med['Débito'] += (v.mixto.debito||0) + (v.recargo||0); } else med[v.medio] = (med[v.medio]||0) + (v.total||0); });
+  getCargasVirtuales().filter(function(c){ return new Date(c.fecha) >= hoy && new Date(c.fecha) <= fin; }).forEach(function(c){ var cob = c.montoCobrado||0, mp = c.montoMP||0; if(!cob && !mp) cob = c.ganancia||0; med[c.medio] = (med[c.medio]||0) + cob; med.Transferencia = (med.Transferencia||0) - mp; });
+  var recargos = vh.reduce(function(a, v){ return v.fiadoCarga ? a : a + (v.recargo||0); }, 0);
+  var sinF = vh.filter(function(v){ return !v.fiadoCarga; });
+  var mg = calcularMargenBrutoDeVentas(ventasDevengadas(hoy, fin));
+  var ahora = Date.now();
+  var tVenta = function(v){ return new Date(v.fecha).getTime(); };   // igual que en alertasTablero
+  var suma = function(dia, hasta){
+    var i0 = dia.getTime();
+    return getVentasYFiadosDelDia(dia.toDateString()).filter(function(x){ return !x.fiadoCarga && !x.anulada && tVenta(x) <= hasta; }).reduce(function(a, x){ return a + (Number(x.total)||0) - (Number(x.recargo)||0); }, 0) +
+      getCargasVirtuales().filter(function(c){ var t = new Date(c.fecha).getTime(); return t >= i0 && t <= hasta; }).reduce(function(a, c){ return a + (Number(c.ganancia)||0); }, 0);
+  };
+  r.hoy = { neto: med.Efectivo + med.Transferencia + (med['Débito'] - recargos) + (med['Cobro fiado']||0), ventas: sinF.length,
+    efectivo: med.Efectivo, transfer: med.Transferencia, debito: med['Débito'] - recargos,
+    margen: mg.margenBruto || 0, margenPct: mg.revConCosto > 0 ? Math.round(mg.margenBruto / mg.revConCosto * 100) : 0,
+    comparable: suma(hoy, ahora), semanaPasada: suma(new Date(hoy.getTime() - 7*86400000), ahora - 7*86400000),
+    diaPasado: new Date(ahora - 7*86400000).toLocaleDateString('es-AR', { weekday: 'long' }) };
+  r.debe = getPrestamosPendientePorQuien();      // lo que este local tiene que devolver
+  r.leDeben = getPrestamosPorCobrarPorQuien();   // lo que le deben a este local
+  try{ r.avisos = alertasTablero(); }catch(e){ r.avisos = []; }
+  return r;
+};
+var _i2 = { frame: null, timer: null };
+function _i2EsAdminDueno(){ return !!window.__lrEsPanelAdmin && window === window.top; }
+function _i2Otro(){ return window.__lrSucursal === 2 ? 1 : 2; }
+function _i2Frame(){
+  if(_i2.frame) return _i2.frame;
+  var otro = _i2Otro(), q = [];
+  if(otro === 2) q.push('suc=2');
+  if(window.__lrEmulador) q.push('emulador=1');
+  var f = document.createElement('iframe');
+  f.id = 'lrOtroLocalFrame'; f.title = 'Datos de '+(otro === 2 ? 'Limay Rock 2' : 'Limay Rock 1');
+  f.style.cssText = 'position:fixed;left:-20px;top:0;width:10px;height:10px;opacity:0;pointer-events:none;border:0';
+  f.src = '/admin/' + (q.length ? '?' + q.join('&') : '');
+  document.body.appendChild(f);
+  _i2.frame = f;
+  return f;
+}
+function _i2Resumen(n){
+  try{
+    if(n === (window.__lrSucursal === 2 ? 2 : 1)) return window.__lrResumenVivo();
+    var w = _i2Frame().contentWindow;
+    return (w && w.__lrResumenVivo) ? w.__lrResumenVivo() : { local: n, listo: false };
+  }catch(e){ return { local: n, listo: false, error: (e && e.message) || String(e) }; }
+}
+function verLosDosLocales(){ try{ sessionStorage.removeItem('lr_ver_local'); }catch(e){} abrirInicioDos(); }
+function abrirInicioDos(){
+  if(!_i2EsAdminDueno()) return;
+  var ov = document.getElementById('lrInicioDos');
+  if(!ov){ ov = document.createElement('div'); ov.id = 'lrInicioDos'; ov.style.cssText = 'position:fixed;inset:0;z-index:890;background:#0b0b0b;overflow-y:auto;padding:14px 16px'; document.body.appendChild(ov); }
+  ov.style.display = 'block';
+  _i2Frame();
+  pintarInicioDos();
+  clearInterval(_i2.timer);
+  _i2.timer = setInterval(function(){ if(ov.style.display !== 'none' && !document.hidden) pintarInicioDos(); }, 5000);
+}
+function cerrarInicioDos(){ var ov = document.getElementById('lrInicioDos'); if(ov) ov.style.display = 'none'; clearInterval(_i2.timer); }
+function verSoloUnLocal(n){ cambiarSucursalAdmin(n); }
+function pintarInicioDos(){
+  var ov = document.getElementById('lrInicioDos'); if(!ov) return;
+  var y = ov.scrollTop;
+  var A = _i2Resumen(1), B = _i2Resumen(2);
+  var C1 = '#F4B400', C2 = '#38bdf8';
+  var cuenta = { 1: 'Mercado Pago', 2: 'Cuenta digital' };
+  var esp = function(r){ return '<span style="color:var(--gray);font-size:.8rem">⏳ cargando…</span>'; };
+  var v = function(r, f){ return r.listo ? f(r) : esp(r); };
+  var tot = function(f){ return (A.listo && B.listo) ? fmt(f(A) + f(B)) : '<span style="color:var(--gray);font-size:.8rem">⏳</span>'; };
+  var td = 'padding:9px 10px;text-align:center;background:var(--card);border-radius:6px';
+  var big = 'font-family:Oswald,sans-serif;font-size:1.05rem;font-weight:700';
+  var sub = 'font-size:.62rem;color:var(--gray)';
+  var btn = function(t, oc, c){ return '<button onclick="'+oc+'" style="flex:1;min-width:150px;background:none;border:1.5px solid '+(c||'var(--border)')+';color:'+(c||'var(--light)')+';border-radius:6px;padding:9px;font-family:Oswald,sans-serif;font-size:.8rem;letter-spacing:1px;cursor:pointer">'+t+'</button>'; };
+  var h = '<div style="max-width:1000px;margin:0 auto">';
+  h += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">'+
+    '<div style="font-family:Oswald,sans-serif;font-size:1.2rem;letter-spacing:2px;color:var(--green)">📊 LOS DOS LOCALES <span style="font-size:.7rem;color:var(--gray);letter-spacing:1px">· en vivo</span></div>'+
+    '<button onclick="abrirLasDos()" style="background:none;border:1px solid var(--border);color:var(--light);border-radius:5px;padding:6px 10px;font-size:.72rem;cursor:pointer">📅 Comparar por período</button></div>'+
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">'+btn('🏪 LIMAY ROCK 1 · ver detalle', 'verSoloUnLocal(1)', C1)+btn('🏪 LIMAY ROCK 2 · ver detalle', 'verSoloUnLocal(2)', C2)+'</div>';
+  // ── La plata
+  var fila = function(t, f, sf){
+    return '<tr><td style="'+td+';text-align:left;font-family:Oswald,sans-serif;font-size:.66rem;letter-spacing:1px;color:var(--gray)">'+t+'</td>'+
+      '<td style="'+td+'">'+v(A, function(r){ return '<div style="'+big+'">'+fmt(f(r))+'</div>'+(sf ? '<div style="'+sub+'">'+sf(r)+'</div>' : ''); })+'</td>'+
+      '<td style="'+td+'">'+v(B, function(r){ return '<div style="'+big+'">'+fmt(f(r))+'</div>'+(sf ? '<div style="'+sub+'">'+sf(r)+'</div>' : ''); })+'</td>'+
+      '<td style="'+td+'"><div style="'+big+';color:var(--green)">'+tot(f)+'</div></td></tr>';
+  };
+  var porCaja = function(r){ return r.plata.porCaja ? 'Caja 1 '+fmt(r.plata.porCaja[1])+' · Caja 2 '+fmt(r.plata.porCaja[2]) : ''; };
+  var dig = function(r){ return r.plata.digitalIncompleto ? 0 : r.plata.digital; };
+  h += '<div style="font-family:Oswald,sans-serif;font-size:.72rem;letter-spacing:2px;color:var(--gray);margin:4px 0 4px">💰 LA PLATA</div>'+
+    '<div style="overflow-x:auto"><table style="width:100%;border-collapse:separate;border-spacing:5px;min-width:520px">'+
+    '<tr><th></th><th style="font-family:Oswald,sans-serif;font-size:.66rem;letter-spacing:2px;color:'+C1+'">LIMAY 1</th><th style="font-family:Oswald,sans-serif;font-size:.66rem;letter-spacing:2px;color:'+C2+'">LIMAY 2</th><th style="font-family:Oswald,sans-serif;font-size:.66rem;letter-spacing:2px;color:var(--green)">TOTAL</th></tr>'+
+    fila('💵 EFECTIVO EN CAJA', function(r){ return r.plata.efectivoCaja; }, porCaja)+
+    fila('💰 EFECTIVO AFUERA', function(r){ return r.plata.fuera; })+
+    '<tr><td style="'+td+';text-align:left;font-family:Oswald,sans-serif;font-size:.66rem;letter-spacing:1px;color:var(--gray)">📲 CUENTA DIGITAL</td>'+
+      [A, B].map(function(r){ return '<td style="'+td+'">'+v(r, function(x){ return x.plata.digitalIncompleto ? '<div style="color:var(--gold);font-size:.75rem">⏳ calculando…</div>' : '<div style="'+big+';color:#1e90ff">'+fmt(x.plata.digital)+'</div><div style="'+sub+'">'+cuenta[x.local]+'</div>'; })+'</td>'; }).join('')+
+      '<td style="'+td+'"><div style="'+big+';color:#1e90ff">'+((A.listo && B.listo && !A.plata.digitalIncompleto && !B.plata.digitalIncompleto) ? fmt(dig(A) + dig(B)) : '⏳')+'</div></td></tr>'+
+    '<tr><td style="'+td+';text-align:left;font-family:Oswald,sans-serif;font-size:.66rem;letter-spacing:1px;color:var(--gray)">🏦 TOTAL</td>'+
+      [A, B].map(function(r){ return '<td style="'+td+'">'+v(r, function(x){ return x.plata.digitalIncompleto ? '⏳' : '<div style="'+big+'">'+fmt(x.plata.efectivoCaja + x.plata.fuera + x.plata.digital)+'</div>'; })+'</td>'; }).join('')+
+      '<td style="'+td+'"><div style="'+big+';font-size:1.25rem">'+((A.listo && B.listo && !A.plata.digitalIncompleto && !B.plata.digitalIncompleto) ? fmt(A.plata.efectivoCaja + A.plata.fuera + A.plata.digital + B.plata.efectivoCaja + B.plata.fuera + B.plata.digital) : '⏳')+'</div></td></tr>'+
+    '</table></div>';
+  // ── Lo que se deben entre locales
+  if(A.listo && B.listo){
+    var entre = function(mapa, re){ var t = 0; Object.keys(mapa || {}).forEach(function(k){ if(re.test(String(k).replace(/\s+/g, ' '))) t += mapa[k]; }); return t; };
+    var l2debe = Math.max(entre(B.debe, /limay\s*(rock\s*)?1\b/i), entre(A.leDeben, /limay\s*(rock\s*)?2\b/i));
+    var l1debe = Math.max(entre(A.debe, /limay\s*(rock\s*)?2\b/i), entre(B.leDeben, /limay\s*(rock\s*)?1\b/i));
+    var txt = [];
+    if(l2debe > 0) txt.push('<b>Limay 2 le debe '+fmt(l2debe)+' a Limay 1</b>');
+    if(l1debe > 0) txt.push('<b>Limay 1 le debe '+fmt(l1debe)+' a Limay 2</b>');
+    h += '<div style="background:#0b1318;border:1px dashed rgba(56,189,248,.5);border-radius:6px;padding:7px 12px;font-size:.78rem;color:'+C2+';margin:2px 0 6px">🔁 Entre locales: '+(txt.length ? txt.join(' · ') : 'no se deben nada')+'</div>';
+  }
+  // ── Cajas abiertas
+  var turnos = [];
+  [A, B].forEach(function(r){ if(r.listo) (r.turnos || []).forEach(function(t){ turnos.push({ r: r, t: t }); }); });
+  h += '<div style="font-family:Oswald,sans-serif;font-size:.72rem;letter-spacing:2px;color:var(--gray);margin:12px 0 6px">🟢 CAJAS ABIERTAS AHORA · '+((A.listo && B.listo) ? turnos.length : '…')+'</div>';
+  if(A.listo && B.listo && !turnos.length) h += '<div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:10px 14px;color:var(--gray);font-size:.82rem">⚪ No hay ninguna caja abierta</div>';
+  turnos.forEach(function(x){
+    var r = x.r, t = x.t, c = r.local === 2 ? C2 : C1;
+    var caja = (r.plata.varias || r.local === 1) ? ' · CAJA '+t.caja : ' · CAJA '+t.caja;
+    var bx = function(lbl, val, col, s2){ return '<div style="background:var(--dark);border-radius:5px;padding:6px 8px;text-align:center"><div style="'+sub+';text-transform:uppercase;letter-spacing:1px">'+lbl+'</div><div style="'+big+';color:'+(col||'var(--white)')+'">'+val+'</div>'+(s2 ? '<div style="'+sub+'">'+s2+'</div>' : '')+'</div>'; };
+    var vivo = t.latido && (Date.now() - t.latido) < 3*60000;
+    h += '<div style="border:1px solid '+(r.local === 2 ? 'rgba(56,189,248,.5)' : 'rgba(46,204,113,.45)')+';border-radius:8px;padding:10px 12px;margin-bottom:8px;background:'+(r.local === 2 ? '#0b1318' : '#0d140f')+'">'+
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px"><div>'+
+        '<span style="font-family:Oswald,sans-serif;font-weight:700;padding:2px 8px;border-radius:4px;background:'+c+';color:#000;font-size:.82rem;margin-right:6px">LIMAY '+r.local+caja+'</span>'+
+        '<b>'+escBaja(t.nombre)+'</b> <span style="'+sub+'">· '+escBaja(t.turno)+' · desde '+new Date(t.inicio).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit',hour12:false})+' · abrió con '+fmt(t.efectivoInicial)+(t.equipo ? ' · 🖥 '+escBaja(t.equipo)+(vivo ? '' : ' <span style="color:var(--red)">(sin señal)</span>') : '')+'</span></div>'+
+        '<span class="turnoVivoClock" data-inicio="'+new Date(t.inicio).getTime()+'" style="font-family:Oswald,sans-serif;color:'+c+'">--:--</span></div>'+
+      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px">'+
+        bx('Ventas', fmt(t.total), null, t.ventas+' venta'+(t.ventas === 1 ? '' : 's'))+bx('Efectivo', fmt(t.efectivo), 'var(--green)')+bx(r.local === 2 ? 'Transferencia' : 'Mercado Pago', fmt(t.transfer), '#1e90ff')+bx('Posnet', fmt(t.debito), 'var(--gold)')+bx('Debería haber', fmt(t.deberia), 'var(--green)')+
+      '</div></div>';
+  });
+  // ── Hoy
+  var kh = function(r, c){
+    if(!r.listo) return '<div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:10px 12px">'+esp(r)+'</div>';
+    var hd = r.hoy, pct = hd.semanaPasada > 0 ? Math.round((hd.comparable - hd.semanaPasada) / hd.semanaPasada * 100) : null;
+    return '<div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:10px 12px">'+
+      '<div style="font-family:Oswald,sans-serif;font-size:.64rem;letter-spacing:2px;color:'+c+'">LIMAY '+r.local+' · NETO COBRADO HOY</div>'+
+      '<div style="font-family:Oswald,sans-serif;font-size:1.35rem;font-weight:700;color:var(--green)">'+fmt(hd.neto)+'</div>'+
+      '<div style="'+sub+'">'+hd.ventas+' ventas'+(pct === null ? '' : ' · <span style="color:'+(pct >= 0 ? 'var(--green)' : '#f87171')+'">'+(pct >= 0 ? '▲ ' : '▼ ')+Math.abs(pct)+'%</span> vs el '+hd.diaPasado+' pasado a esta hora')+'</div>'+
+      '<div style="'+sub+';margin-top:4px">Efectivo '+fmt(hd.efectivo)+' · '+(r.local === 2 ? 'Transf.' : 'MP')+' '+fmt(hd.transfer)+' · Posnet '+fmt(hd.debito)+'</div>'+
+      '<div style="font-size:.74rem;color:var(--light);margin-top:4px">📈 Ganancia de lo vendido: <b style="color:var(--green)">'+fmt(hd.margen)+'</b> <span style="'+sub+'">('+hd.margenPct+'%)</span></div></div>';
+  };
+  h += '<div style="font-family:Oswald,sans-serif;font-size:.72rem;letter-spacing:2px;color:var(--gray);margin:12px 0 6px">📈 HOY</div>'+
+    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:8px">'+kh(A, C1)+kh(B, C2)+
+    '<div style="background:#0f1a12;border:1px solid rgba(46,204,113,.35);border-radius:8px;padding:10px 12px"><div style="font-family:Oswald,sans-serif;font-size:.64rem;letter-spacing:2px;color:var(--green)">LOS DOS · NETO COBRADO HOY</div>'+
+      '<div style="font-family:Oswald,sans-serif;font-size:1.5rem;font-weight:700;color:var(--green)">'+((A.listo && B.listo) ? fmt(A.hoy.neto + B.hoy.neto) : '⏳')+'</div>'+
+      ((A.listo && B.listo) ? '<div style="'+sub+'">'+(A.hoy.ventas + B.hoy.ventas)+' ventas</div><div style="font-size:.74rem;color:var(--light);margin-top:4px">📈 Ganancia de lo vendido: <b style="color:var(--green)">'+fmt(A.hoy.margen + B.hoy.margen)+'</b></div>' : '')+'</div>'+
+    '</div>';
+  // ── Avisos de los dos
+  var av = [];
+  [A, B].forEach(function(r){ if(r.listo) (r.avisos || []).forEach(function(a){ av.push({ r: r.local, a: a }); }); });
+  var col = { rojo: '#f87171', amarillo: 'var(--gold)', info: 'var(--light)' };
+  h += '<div style="font-family:Oswald,sans-serif;font-size:.72rem;letter-spacing:2px;color:var(--gray);margin:12px 0 6px">📋 AVISOS · '+av.length+'</div>'+
+    '<div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:6px 12px">'+
+    (av.length ? av.sort(function(x, y){ var o = { rojo: 0, amarillo: 1, info: 2 }; return (o[x.a.n] - o[y.a.n]) || (x.r - y.r); }).map(function(x){
+      return '<div style="font-size:.76rem;color:'+(col[x.a.n] || 'var(--light)')+';padding:5px 0;border-bottom:1px solid rgba(255,255,255,.05)"><span style="font-family:Oswald,sans-serif;font-size:.6rem;padding:1px 6px;border-radius:3px;margin-right:6px;background:'+(x.r === 2 ? 'rgba(56,189,248,.15)' : 'rgba(245,194,0,.15)')+';color:'+(x.r === 2 ? C2 : C1)+'">LIMAY '+x.r+'</span>'+x.a.t+'</div>';
+    }).join('') : '<div style="font-size:.78rem;color:var(--green);padding:5px 0">✅ Todo en orden</div>')+'</div>';
+  h += '<div style="'+sub+';text-align:center;margin:12px 0 30px">Se actualiza solo cada 5 segundos. Para cargar algo o ver el detalle, entrá a cada local con los botones de arriba.</div></div>';
+  ov.innerHTML = h;
+  ov.scrollTop = y;
+}
+// Al abrir el admin (link del admin / app LR Admin) se muestra solo, salvo que
+// en esta pestaña se haya elegido ver un local.
+(function(){
+  if(!_i2EsAdminDueno()) return;
+  var n = 0, t = setInterval(function(){
+    n++;
+    var ao = document.getElementById('adminOverlay');
+    var elegido = null; try{ elegido = sessionStorage.getItem('lr_ver_local'); }catch(e){}
+    if(elegido){ clearInterval(t); return; }
+    if(ao && ao.classList.contains('open') && typeof esCuentaDueno === 'function' && esCuentaDueno()){ clearInterval(t); abrirInicioDos(); }
+    if(n > 240) clearInterval(t);
+  }, 500);
+})();
+
 // ── RESUMEN "LAS DOS" (admin) ────────────────────────────────────────────
 // Junta los números de Limay Rock 1 y 2 en una sola pantalla. Usa la misma
 // cuenta que el Inicio de cada local, así los números coinciden.
@@ -43313,7 +43519,9 @@ function turnoAbiertoEnOtroLocal(emp){
   }catch(e){ return Promise.resolve(null); }
 }
 function cambiarSucursalAdmin(n){
-  if(n === window.__lrSucursal) return;
+  // Eligió ver un local: el Inicio de los dos no se abre solo en esta pestaña.
+  try{ sessionStorage.setItem('lr_ver_local', String(n)); }catch(e){}
+  if(n === window.__lrSucursal){ cerrarInicioDos(); return; }
   location.href = location.pathname + (n === 2 ? '?suc=2' : '');
 }
 // En Limay 2, el PIN de admin del dueño (cargado en Limay 1) también abre el admin.
