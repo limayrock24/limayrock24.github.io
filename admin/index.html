@@ -73,7 +73,7 @@ if(window.__lrSucursal === 2){
   document.documentElement.classList.add('suc2');
   (function(){
     // Datos del equipo (no del local) que se comparten entre los dos.
-    var COMUNES = ['lr_dispositivo_id', 'lr_dispositivo_nombre', 'lr_dispositivo_quien', 'lr_pin_bloqueo'];
+    var COMUNES = ['lr_dispositivo_id', 'lr_dispositivo_nombre', 'lr_dispositivo_quien', 'lr_pin_bloqueo', 'lr_equipo_local'];
     var P = Storage.prototype, g = P.getItem, s = P.setItem, r = P.removeItem;
     function k(x){ x = String(x); return (COMUNES.indexOf(x) >= 0 || x.indexOf('l2:') === 0) ? x : 'l2:' + x; }
     P.getItem = function(x){ return g.call(this, k(x)); };
@@ -7509,11 +7509,12 @@ body.night-on{background:#080005}
 
 <div class="arqueo-modal" id="sesionRecOverlay" style="z-index:750;background:rgba(0,0,0,.97)">
   <div class="arqueo-box" style="text-align:center">
-    <div style="font-size:2rem;margin-bottom:6px">⏸️</div>
-    <h3 style="color:var(--gold)">Turno sin cerrar</h3>
+    <div id="sesionRecIcono" style="font-size:2rem;margin-bottom:6px">⏸️</div>
+    <h3 id="sesionRecTitulo" style="color:var(--gold)">Turno sin cerrar</h3>
     <div class="sub" id="sesionRecTexto" style="font-size:.9rem;line-height:1.5"></div>
-    <button class="arqueo-confirm" onclick="retomarSesionInterrumpida()" style="margin-top:16px">↩️ Soy yo — retomar mi turno</button>
-    <button class="arqueo-confirm" onclick="cerrarSesionInterrumpidaAhora()" style="margin-top:8px;background:var(--red)">✓ Cerrar ese turno ahora</button>
+    <button class="arqueo-confirm" id="sesionRecRetomar" onclick="retomarSesionConPin()" style="margin-top:16px">↩️ Soy yo — retomar mi turno (con mi PIN)</button>
+    <button class="arqueo-confirm" id="sesionRecCerrar" onclick="cerrarSesionConPinAdmin()" style="margin-top:8px;background:var(--red)">🔒 Cerrar ese turno (clave de admin)</button>
+    <button class="arqueo-confirm" id="sesionRecLogin" onclick="document.getElementById('sesionRecOverlay').classList.remove('open');document.getElementById('loginScreen').classList.remove('hidden');" style="margin-top:16px;display:none;background:var(--card);color:var(--white);border:1px solid var(--border)">Entendido</button>
   </div>
 </div>
 
@@ -8431,6 +8432,92 @@ function pintarCajaEquipo(){
   }
 }
 
+// ── PROTECCIONES DE TURNOS ───────────────────────────────────────────────
+// Pasó (19/12) que una compu abrió la caja del otro local, encontró el turno
+// de otra persona que estaba trabajando en su compu, lo mostró como "sin
+// cerrar" y lo dejó cerrar sin clave. Desde ahora:
+//  · cada turno publica un latido (hora + compu) cada 30 segundos;
+//  · un turno con latido reciente de OTRA compu está en uso: no se puede
+//    cerrar ni retomar desde acá;
+//  · retomar un turno pide el PIN de esa persona (o el de admin) y cerrar
+//    el turno de otro pide el PIN de admin;
+//  · una caja tiene un solo turno: si está ocupada, no se abre otro;
+//  · el cierre automático usa la última señal de la compu como hora de fin.
+var LATIDO_VIVO_MS = 3 * 60000;
+function _miEquipoId(){ try{ return localStorage.getItem('lr_dispositivo_id') || ''; }catch(e){ return ''; } }
+function _miEquipoNombre(){
+  try{ var n = localStorage.getItem('lr_dispositivo_nombre'); if(n) return n; var id = _miEquipoId(); return id ? 'compu '+id.slice(-4) : 'otra compu'; }catch(e){ return 'otra compu'; }
+}
+function _sesionNube(nombre){ return (window.__lrSesionesActivasCache || {})[String(nombre || '').replace(/\//g, '-')] || null; }
+// ¿Ese turno está abierto AHORA en otra compu? (latido de menos de 3 minutos)
+function turnoEnUsoEnOtraCompu(s){
+  if(!s || !s.latido) return false;
+  if(s.equipoId && s.equipoId === _miEquipoId()) return false;
+  return (Date.now() - Number(s.latido)) < LATIDO_VIVO_MS;
+}
+function _haceTxt(ms){ var s = Math.max(0, Math.round((Date.now() - Number(ms)) / 1000)); return s < 90 ? s+' s' : Math.round(s/60)+' min'; }
+function _horaCorta(iso){ return new Date(iso).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false }); }
+// Pide un PIN en una ventanita propia (no se ve lo que se escribe).
+function pedirPinTurno(titulo, texto){
+  return new Promise(function(res){
+    var ov = document.getElementById('lrPinTurnoOv');
+    if(!ov){ ov = document.createElement('div'); ov.id = 'lrPinTurnoOv'; ov.style.cssText = 'position:fixed;inset:0;z-index:10050;background:rgba(0,0,0,.92);display:flex;align-items:center;justify-content:center;padding:16px'; document.body.appendChild(ov); }
+    ov.innerHTML = '<div style="background:var(--surface);border-radius:10px;padding:18px;width:380px;max-width:96vw;text-align:center">'+
+      '<div style="font-family:Oswald,sans-serif;font-size:.9rem;letter-spacing:2px;color:var(--gold);text-transform:uppercase">'+titulo+'</div>'+
+      '<div style="font-size:.8rem;color:var(--light);margin:8px 0 12px;line-height:1.45">'+texto+'</div>'+
+      '<input id="lrPinTurnoIn" type="password" inputmode="numeric" maxlength="8" autocomplete="off" style="width:140px;text-align:center;font-size:1.4rem;letter-spacing:8px;background:var(--dark);border:1.5px solid var(--border);border-radius:6px;padding:10px;color:var(--white);outline:none">'+
+      '<div id="lrPinTurnoErr" style="font-size:.72rem;color:var(--red);min-height:16px;margin-top:6px"></div>'+
+      '<div style="display:flex;gap:8px;margin-top:8px"><button type="button" id="lrPinTurnoNo" style="flex:1;background:none;border:1px solid var(--border);color:var(--gray);border-radius:6px;padding:10px;cursor:pointer">Cancelar</button>'+
+      '<button type="button" id="lrPinTurnoSi" style="flex:1;background:var(--gold);color:#000;border:none;border-radius:6px;padding:10px;font-weight:700;cursor:pointer">Aceptar</button></div></div>';
+    ov.style.display = 'flex';
+    var inp = document.getElementById('lrPinTurnoIn');
+    var fin = function(v){ ov.style.display = 'none'; res(v); };
+    document.getElementById('lrPinTurnoNo').onclick = function(){ fin(null); };
+    document.getElementById('lrPinTurnoSi').onclick = function(){ fin(String(inp.value || '')); };
+    inp.onkeydown = function(e){ if(e.key === 'Enter') fin(String(inp.value || '')); };
+    setTimeout(function(){ inp.focus(); }, 100);
+  });
+}
+// PIN de esa persona o de admin (soloAdmin: solo admin). Respeta el límite de intentos.
+function validarPinTurno(pin, nombre, soloAdmin){
+  if(!pin) return Promise.resolve(false);
+  if(pinEsperaSeg()){ showToast('⛔ Demasiados intentos · esperá '+pinEsperaSeg()+' s', true); return Promise.resolve(false); }
+  var emp = (EMPLEADOS || []).find(function(e){ return e.nombre === nombre; });
+  if(!soloAdmin && emp && emp.pin && String(emp.pin) === String(pin)){ pinOk(); return Promise.resolve(true); }
+  return verificarPinAdmin(pin).then(function(ok){
+    if(ok) pinOk(); else { pinFallo(); showToast('❌ PIN incorrecto', true); }
+    return ok;
+  });
+}
+// Una caja, un turno: ¿hay un turno de OTRA persona abierto en esta caja?
+function turnoQueOcupaEstaCaja(nombre){
+  var miCaja = cajaEquipo();
+  return (window.__lrSesionesVigentes || []).find(function(s){
+    return s && s.turnoInicio && s.nombre !== nombre && cajaDe(s) === miCaja && !turnoYaCerrado(s);
+  }) || null;
+}
+function avisarCajaOcupada(s){
+  var loc = window.__lrSucNombre || 'este local';
+  if(turnoEnUsoEnOtraCompu(s)){
+    alert('⛔ La Caja '+cajaDe(s)+' de '+loc+' ya tiene un turno abierto:\n\n👤 '+s.nombre+' desde las '+_horaCorta(s.turnoInicio)+'\n🖥 En uso ahora en «'+(s.equipo || 'otra compu')+'» (señal hace '+_haceTxt(s.latido)+').\n\n'+s.nombre+' tiene que cerrar su turno antes de que entre otra persona.\n\nSi esta compu es de otro local, cerrá esta ventana y abrí la caja correcta.');
+    return Promise.resolve(false);
+  }
+  var hace = s.latido ? 'Su compu no da señal hace '+_haceTxt(s.latido)+'.' : 'No se sabe desde qué compu se abrió.';
+  return askConfirm('⛔ La Caja '+cajaDe(s)+' de '+loc+' tiene abierto el turno de '+s.nombre+' desde las '+_horaCorta(s.turnoInicio)+'.\n\n'+hace+'\n\nSi '+s.nombre+' ya no está, el admin puede cerrar ese turno (se cierra con lo que vendió, para revisar después). ¿Cerrarlo con la clave de admin?').then(function(ok){
+    if(!ok) return false;
+    return pedirPinTurno('Clave de admin', 'Para cerrar el turno de <b>'+escBaja(s.nombre)+'</b> (Caja '+cajaDe(s)+', desde las '+_horaCorta(s.turnoInicio)+').').then(function(pin){
+      return validarPinTurno(pin, s.nombre, true).then(function(v){
+        if(!v) return false;
+        var okC = cerrarTurnoInterrumpido(s, 'Cerrado con clave de admin para abrir otro turno en la caja');
+        if(!okC){ showToast('⚠️ No se pudo cerrar ese turno', true); return false; }
+        limpiarSesionActiva(s.nombre);
+        showToast('✓ Turno de '+s.nombre+' cerrado — ya podés entrar con tu PIN');
+        return true;
+      });
+    });
+  });
+}
+
 var SK_SESION_ACTIVA = 'lr_sesion_activa';
 // ¿Este turno ya se cerró (en otra compu, o en otra pestaña de esta)? Pasó que
 // Facundo cerró su turno en una compu y la otra, que seguía con su turno
@@ -8480,6 +8567,12 @@ function guardarSesionActiva() {
       rol: currentEmp.rol || 'empleado',
       efectivoInicial: currentEmp.efectivoInicial || 0,
       caja: cajaTurnoActual(),
+      // Latido: cada vez que se publica (cada 30 s mientras el turno está
+      // abierto) queda la hora y de qué compu. Así otra compu sabe si este
+      // turno está EN USO y no ofrece cerrarlo.
+      latido: Date.now(),
+      equipoId: _miEquipoId(),
+      equipo: _miEquipoNombre(),
       llegada: currentEmp.llegada || null,
       reparaciones: window.__lrSesionReparaciones || 0,
       ultimaReparacion: window.__lrSesionUltimaReparacion || null
@@ -8594,6 +8687,11 @@ function cerrarTurnoInterrumpido(sesion, motivo) {
     var fv = new Date(v.fecha);
     if(fv > ultimaActividad) ultimaActividad = fv;
   });
+  // La última señal de su compu (latido) es la mejor hora de fin: antes se
+  // usaba la última venta y se le cortaban horas a la persona.
+  var _nubeS = (typeof _sesionNube === 'function') ? _sesionNube(sesion.nombre) : null;
+  var _lat = Number(sesion.latido) || ((_nubeS && _nubeS.turnoInicio === sesion.turnoInicio) ? Number(_nubeS.latido) : 0);
+  if(_lat && _lat > ultimaActividad.getTime() && _lat <= Date.now() && _lat <= topeTurno2.getTime()) ultimaActividad = new Date(_lat);
   var ahoraFin2 = ultimaActividad;
   // Sin el recargo del Posnet: esa parte se la lleva la comisión, no ingresa.
   var totalTurno = ventasDeEsteTurno.filter(function(v){ return !v.anulada && !v.fiadoCarga; }).reduce(function(s,v){ return s + (v.total - (v.recargo||0)); },0);
@@ -8657,7 +8755,9 @@ function cerrarTurnoInterrumpido(sesion, motivo) {
     cantVentas: ventasDeEsteTurno.filter(function(v){ return !v.fiadoCarga; }).length,
     total:      totalTurno,
     automatico: true,
-    motivoAutomatico: motivo || 'Turno interrumpido (netbook apagada / sesión cerrada sin avisar)',
+    revisarHoras: true,
+    finSegun: _lat ? 'ultima señal de la compu' : 'ultima venta',
+    motivoAutomatico: (motivo || 'Turno interrumpido (netbook apagada / sesión cerrada sin avisar)')+' · ⚠ revisar horas',
     arqueo: {
       efectivoInicial: efectivoInicial,
       ventasEfectivo:  ventasEfec,
@@ -8703,11 +8803,31 @@ function chequearSesionInterrumpida() {
   var sesionEnCurso = sesion.turnoInicio && horasDesdeInicio < 16;
 
   if(sesionEnCurso){
-    document.getElementById('sesionRecTexto').innerHTML =
-      '<b style="color:var(--gold)">'+sesion.nombre+'</b> empezó turno a las '+
-      new Date(sesion.turnoInicio).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})+
-      ' y no lo cerró — probablemente se apagó la netbook, se recargó la página o se cerró el sistema.';
-    document.getElementById('sesionRecOverlay').classList.add('open');
+    var _sn = _sesionNube(sesion.nombre);
+    var _vivo = _sn && _sn.turnoInicio === sesion.turnoInicio && turnoEnUsoEnOtraCompu(_sn);
+    var _ov = document.getElementById('sesionRecOverlay');
+    _ov.setAttribute('data-vivo', _vivo ? '1' : '');
+    if(_vivo){
+      // Está trabajando en otra compu: acá no se toca.
+      document.getElementById('sesionRecTexto').innerHTML =
+        '🟢 <b style="color:var(--gold)">'+escBaja(sesion.nombre)+'</b> tiene el turno de la <b>Caja '+cajaDe(sesion)+'</b> de '+escBaja(window.__lrSucNombre||'')+' abierto desde las '+_horaCorta(sesion.turnoInicio)+
+        ' y <b>lo está usando ahora</b> en «'+escBaja(_sn.equipo || 'otra compu')+'» (señal hace '+_haceTxt(_sn.latido)+').<br><br>Desde esta compu no se puede cerrar ni retomar.'+
+        '<br><span style="color:var(--red)">Si esta compu es de otro local, cerrá esta ventana y abrí la caja correcta.</span>';
+    } else {
+      document.getElementById('sesionRecTexto').innerHTML =
+        '<b style="color:var(--gold)">'+escBaja(sesion.nombre)+'</b> empezó turno a las '+_horaCorta(sesion.turnoInicio)+
+        ' (Caja '+cajaDe(sesion)+' de '+escBaja(window.__lrSucNombre||'')+') y no lo cerró.'+
+        (_sn && _sn.latido ? '<br>Última señal de su compu («'+escBaja(_sn.equipo || 'otra compu')+'»): hace '+_haceTxt(_sn.latido)+'.' : '')+
+        '<br><br>Para <b>retomarlo</b> va el PIN de '+escBaja(sesion.nombre)+'. Para <b>cerrarlo</b>, la clave de admin.';
+    }
+    try{ document.getElementById('sesionRecIcono').textContent = _vivo ? '🟢' : '⏸️'; document.getElementById('sesionRecTitulo').textContent = _vivo ? 'Turno en uso en otra compu' : 'Turno sin cerrar'; }catch(e){}
+    var _bR = document.getElementById('sesionRecRetomar'), _bC = document.getElementById('sesionRecCerrar'), _bL = document.getElementById('sesionRecLogin');
+    if(_bR) _bR.style.display = _vivo ? 'none' : '';
+    if(_bC) _bC.style.display = _vivo ? 'none' : '';
+    if(_bL) _bL.style.display = _vivo ? '' : 'none';
+    // El login (z-index 999) tapaba este aviso: se oculta mientras está abierto.
+    try{ document.getElementById('loginScreen').classList.add('hidden'); }catch(e){}
+    _ov.classList.add('open');
     return true;
   } else {
     // Quedó de un día anterior: se cierra solo, sin bloquear el uso de hoy
@@ -8797,6 +8917,24 @@ function retomarSesionInterrumpida() {
   if(typeof aplicarCorreccionEfectivoInicialPendiente==='function') aplicarCorreccionEfectivoInicialPendiente();
 }
 
+function retomarSesionConPin(){
+  var s = getSesionActivaGuardada(); if(!s) return;
+  var sn = _sesionNube(s.nombre);
+  if(sn && sn.turnoInicio === s.turnoInicio && turnoEnUsoEnOtraCompu(sn)){ showToast('Ese turno se está usando ahora en otra compu', true); chequearSesionInterrumpida(); return; }
+  pedirPinTurno('Retomar turno', 'PIN de <b>'+escBaja(s.nombre)+'</b> (o clave de admin).').then(function(pin){
+    if(pin === null) return;
+    validarPinTurno(pin, s.nombre, false).then(function(ok){ if(ok) retomarSesionInterrumpida(); });
+  });
+}
+function cerrarSesionConPinAdmin(){
+  var s = getSesionActivaGuardada(); if(!s) return;
+  var sn = _sesionNube(s.nombre);
+  if(sn && sn.turnoInicio === s.turnoInicio && turnoEnUsoEnOtraCompu(sn)){ showToast('Ese turno se está usando ahora en otra compu: no se puede cerrar desde acá', true); chequearSesionInterrumpida(); return; }
+  pedirPinTurno('Clave de admin', 'Para cerrar el turno de <b>'+escBaja(s.nombre)+'</b> (Caja '+cajaDe(s)+', desde las '+_horaCorta(s.turnoInicio)+'). Se cierra con lo que vendió y queda para revisar.').then(function(pin){
+    if(pin === null) return;
+    validarPinTurno(pin, s.nombre, true).then(function(ok){ if(ok) cerrarSesionInterrumpidaAhora(); });
+  });
+}
 function cerrarSesionInterrumpidaAhora() {
   var sesion = getSesionActivaGuardada();
   if(!sesion) return;
@@ -8923,12 +9061,15 @@ function lpp(d) {
         // de abrir uno nuevo.
         if(_sv && _sv.turnoInicio && (Date.now() - new Date(_sv.turnoInicio).getTime()) < 16*3600000 && cajaDe(_sv) === cajaEquipo() && !window.__lrEsPuesto){
           var _hIni = new Date(_sv.turnoInicio).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false });
-          askConfirm('👤 '+emp.nombre+', tenés un turno abierto en la Caja '+cajaDe(_sv)+' desde las '+_hIni+'.\n\n¿Seguís con ese mismo turno en esta compu?').then(function(si){
+          askConfirm('👤 '+emp.nombre+', tenés un turno abierto en la Caja '+cajaDe(_sv)+' desde las '+_hIni+'.'+(turnoEnUsoEnOtraCompu(_sv) ? '\n\n⚠ Está abierto AHORA en «'+(_sv.equipo || 'otra compu')+'». Si seguís acá, cerrá la caja en esa compu.' : '')+'\n\n¿Seguís con ese mismo turno en esta compu?').then(function(si){
             if(!si) return;
             retomarTurnoDeLaNube(_sv, emp);
           });
           return;
         }
+        // Una caja, un turno: si otra persona tiene abierta esta caja, no se abre otro.
+        var _ocup = turnoQueOcupaEstaCaja(emp.nombre);
+        if(_ocup){ avisarCajaOcupada(_ocup); return; }
         turnoAbiertoEnOtroLocal(emp).then(function(otro){
           if(otro){ alert('👤 '+emp.nombre+', tenés un turno abierto en '+otro+'.\n\nCerralo allá antes de abrir uno acá.'); return; }
           // Guardar empleado temporalmente y pedir efectivo inicial
@@ -41087,6 +41228,72 @@ function htmlPrioridadDelivery(repartidores){
   }
   if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', pintar); else pintar();
 })();
+// ── CADA COMPU ES DE UN LOCAL ─────────────────────────────────────────────
+// El local de la caja sale del link: una compu de Limay 1 que abría el link de
+// Limay 2 vendía y abría turnos en Limay 2 (19/12). Ahora cada compu de caja
+// queda marcada una vez con su local; si se abre el link del otro local,
+// aparece un cartel que bloquea y lleva a la caja correcta. Cambiar el local
+// de una compu pide la clave de admin. No aplica al link del admin ni al de
+// delivery.
+var LR_EQUIPO_LOCAL = 'lr_equipo_local';
+function equipoLocal(){ try{ var v = parseInt(localStorage.getItem(LR_EQUIPO_LOCAL), 10); return (v === 1 || v === 2) ? v : 0; }catch(e){ return 0; } }
+function _fijarEquipoLocal(n){ try{ localStorage.setItem(LR_EQUIPO_LOCAL, String(n)); }catch(e){} }
+function _linkCajaDe(n){
+  var base = location.origin + '/';
+  if(n === 2) return base + 'limay2/';
+  var c2 = false; try{ c2 = localStorage.getItem('lr_caja_equipo') === '2'; }catch(e){}
+  return base + (c2 ? 'caja2/' : '');
+}
+function _irACajaDe(n){ try{ window.top.location.href = _linkCajaDe(n); }catch(e){ location.href = _linkCajaDe(n); } }
+var _LOCALES_TXT = { 1: 'LIMAY ROCK 1 · Pascual Puente', 2: 'LIMAY ROCK 2 · Mendoza' };
+function _ovEquipoLocal(html){
+  var ov = document.getElementById('lrEquipoLocalOv');
+  if(!ov){ ov = document.createElement('div'); ov.id = 'lrEquipoLocalOv'; ov.style.cssText = 'position:fixed;inset:0;z-index:10040;background:rgba(0,0,0,.97);display:flex;align-items:center;justify-content:center;padding:16px'; document.body.appendChild(ov); }
+  ov.innerHTML = '<div style="background:var(--surface);border-radius:12px;padding:22px;width:460px;max-width:96vw;text-align:center">'+html+'</div>';
+  ov.style.display = 'flex';
+  return ov;
+}
+var _bEL = 'width:100%;margin-top:10px;border-radius:8px;padding:13px;font-family:Oswald,sans-serif;font-size:.9rem;letter-spacing:1px;cursor:pointer;';
+function revisarLocalDelEquipo(){
+  if(window.__lrEsPanelAdmin) return;
+  if(typeof esModoDelivery === 'function' && esModoDelivery()) return;
+  var aca = window.__lrSucursal === 2 ? 2 : 1, otro = aca === 2 ? 1 : 2, eq = equipoLocal();
+  if(eq === aca) return;
+  if(!eq){
+    // Primera vez: se pregunta de qué local es esta compu.
+    _ovEquipoLocal(
+      '<div style="font-size:2rem">🖥</div>'+
+      '<div style="font-family:Oswald,sans-serif;font-size:1rem;letter-spacing:2px;color:var(--gold);margin:6px 0">¿DE QUÉ LOCAL ES ESTA COMPU?</div>'+
+      '<div style="font-size:.85rem;color:var(--light);line-height:1.5">Se pregunta una sola vez. Desde ahora esta compu solo va a abrir la caja de su local.</div>'+
+      '<button type="button" id="elAca" style="'+_bEL+'background:var(--gold);color:#000;border:none;font-weight:700">✓ Es de '+_LOCALES_TXT[aca]+'</button>'+
+      '<button type="button" id="elOtro" style="'+_bEL+'background:none;border:1px solid var(--border);color:var(--light)">Es de '+_LOCALES_TXT[otro]+' (abrir esa caja)</button>');
+    document.getElementById('elAca').onclick = function(){ _fijarEquipoLocal(aca); document.getElementById('lrEquipoLocalOv').style.display = 'none'; showToast('🖥 Esta compu quedó como caja de '+_LOCALES_TXT[aca]); };
+    document.getElementById('elOtro').onclick = function(){ _fijarEquipoLocal(otro); _irACajaDe(otro); };
+    return;
+  }
+  // Esta compu es del otro local: se bloquea.
+  _ovEquipoLocal(
+    '<div style="font-size:2.4rem">⛔</div>'+
+    '<div style="font-family:Oswald,sans-serif;font-size:1.05rem;letter-spacing:2px;color:var(--red);margin:6px 0">CAJA DEL OTRO LOCAL</div>'+
+    '<div style="font-size:.9rem;color:var(--light);line-height:1.55">Esta compu es de <b style="color:var(--gold)">'+_LOCALES_TXT[eq]+'</b>, pero se abrió la caja de <b style="color:#38bdf8">'+_LOCALES_TXT[aca]+'</b>.<br><br>Acá no se puede vender ni abrir turno.</div>'+
+    '<button type="button" id="elIr" style="'+_bEL+'background:var(--gold);color:#000;border:none;font-weight:700">Ir a la caja de '+_LOCALES_TXT[eq]+'</button>'+
+    '<button type="button" id="elCambiar" style="'+_bEL+'background:none;border:1px solid var(--border);color:var(--gray);font-size:.75rem">Esta compu pasó a '+_LOCALES_TXT[aca]+' (clave de admin)</button>');
+  document.getElementById('elIr').onclick = function(){ _irACajaDe(eq); };
+  document.getElementById('elCambiar').onclick = function(){
+    pedirPinTurno('Clave de admin', 'Para que esta compu pase a ser caja de <b>'+_LOCALES_TXT[aca]+'</b>.').then(function(pin){
+      if(pin === null) return;
+      validarPinTurno(pin, '', true).then(function(ok){
+        if(!ok) return;
+        _fijarEquipoLocal(aca);
+        document.getElementById('lrEquipoLocalOv').style.display = 'none';
+        showToast('🖥 Esta compu ahora es caja de '+_LOCALES_TXT[aca]);
+      });
+    });
+  };
+}
+if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function(){ setTimeout(revisarLocalDelEquipo, 300); });
+else setTimeout(revisarLocalDelEquipo, 300);
+
 // ── REINICIAR LIMAY 2 (borrar lo de prueba antes de abrir) ─────────────────
 // Solo desde el admin de Limay 2. Borra lo que se hizo probando (ventas,
 // turnos, cierres, egresos, movimientos, saldos, traspasos con Limay 2) y deja
