@@ -42167,6 +42167,114 @@ function pintarEgresosDosCaja(){
   };
 })();
 
+// ── DINERO → CONSUMOS DEL LOCAL: VER LOS DOS / LOCAL 1 / LOCAL 2 (solo visualización) ──
+// Los consumos de uso interno (yerba, papel, regalos…) de cada local juntos.
+// Borrar uno se hace eligiendo su local.
+window.__lrConsumosLocalPeriodo = function(o){
+  o = o || {};
+  var r = { local: localActual() };
+  r.listo = !!(window.__lrSync && window.__lrSync.consumosListos);
+  if(!r.listo) return r;
+  var p = o.p || 'todo', rg = p === 'todo' ? null : getFechasRango(p);
+  var l = getConsumos().filter(function(c){ if(c.tipo !== 'negocio') return false; if(!rg) return true; var f = new Date(c.fecha); return !(f < rg.desde || f > rg.hasta); });
+  r.total = l.reduce(function(s, c){ return s + (Number(c.total) || 0); }, 0);
+  r.filas = l.map(function(c){ return { id: c.id, fecha: c.fecha, caja: cajaDe(c), total: Number(c.total) || 0, empleado: c.empleado || c.responsable || '',
+    items: (c.items || []).map(function(i){ return (i.name || '?')+'×'+(i.qty || 1); }).join(', ') }; });
+  return r;
+};
+var _csd = { ver: null, p: 'todo', timer: null };
+function _csdVer(){
+  if(_csd.ver) return _csd.ver;
+  try{ _csd.ver = sessionStorage.getItem('lr_consumos_ver') || 'dos'; }catch(e){ _csd.ver = 'dos'; }
+  return _csd.ver;
+}
+function elegirVerConsumos(v){ _csd.ver = v; try{ sessionStorage.setItem('lr_consumos_ver', v); }catch(e){} renderConsumos(); }
+function elegirPerConsumosDos(p){ _csd.p = p; pintarConsumosDosCaja(); }
+function _csdDatos(n, o){
+  try{
+    if(n === localActual()) return window.__lrConsumosLocalPeriodo(o);
+    var w = _i2Frame().contentWindow;
+    return (w && w.__lrConsumosLocalPeriodo) ? w.__lrConsumosLocalPeriodo(o) : { local: n, listo: false };
+  }catch(e){ return { local: n, listo: false, error: (e && e.message) || String(e) }; }
+}
+function pintarConsumosDos(){
+  if(!_i2EsAdminDueno()) return;
+  var pane = document.getElementById('pane-consumos');
+  if(!pane || !document.getElementById('saldosNegocio')) return;
+  var aca = localActual(), ver = _csdVer();
+  var sel = document.getElementById('consumosLocalSel');
+  if(!sel){ sel = document.createElement('div'); sel.id = 'consumosLocalSel'; pane.insertBefore(sel, pane.firstChild); }
+  var bt = function(v, t, c){ var on = ver === v; return '<button onclick="elegirVerConsumos(\''+v+'\')" style="background:'+(on ? 'rgba(46,204,113,.12)' : 'var(--dark)')+';border:2px solid '+(on ? c : 'var(--border)')+';color:'+c+';border-radius:6px;padding:6px 14px;font-family:Oswald,sans-serif;font-size:.8rem;letter-spacing:1px;cursor:pointer;font-weight:'+(on ? '700' : '400')+'">'+t+'</button>'; };
+  sel.innerHTML = '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 10px;padding:8px;border:1px dashed rgba(46,204,113,.5);border-radius:8px">'+
+    '<span style="font-family:Oswald,sans-serif;font-size:.7rem;letter-spacing:2px;color:var(--gray);margin-right:4px">VER:</span>'+
+    bt('dos', '📊 LOS DOS', 'var(--green)')+bt('1', '🏪 LOCAL 1', '#F4B400')+bt('2', '🏪 LOCAL 2', '#38bdf8')+'</div>';
+  var box = document.getElementById('consumosDosBox');
+  if(!box){ box = document.createElement('div'); box.id = 'consumosDosBox'; pane.appendChild(box); }
+  var propio = (ver === String(aca));
+  // Se ocultan las partes propias de este local (menos el selector, el link a
+  // los consumos de empleados y la caja de "los dos").
+  Array.prototype.slice.call(pane.children).forEach(function(el, i){
+    if(el === sel || el === box || i === 1) return;
+    if(propio){ if(el.hasAttribute('data-csd-oculto')){ el.style.display = el.getAttribute('data-csd-oculto'); el.removeAttribute('data-csd-oculto'); } }
+    else if(!el.hasAttribute('data-csd-oculto')){ el.setAttribute('data-csd-oculto', el.style.display || ''); el.style.display = 'none'; }
+  });
+  clearInterval(_csd.timer);
+  if(propio){ box.style.display = 'none'; box.innerHTML = ''; return; }
+  box.style.display = '';
+  _csd.timer = setInterval(function(){ var p = document.getElementById('pane-consumos'); if(p && p.classList.contains('active') && !document.hidden) pintarConsumosDosCaja(); else clearInterval(_csd.timer); }, 8000);
+  pintarConsumosDosCaja();
+}
+function pintarConsumosDosCaja(){
+  var box = document.getElementById('consumosDosBox'); if(!box) return;
+  var ver = _csdVer(), p = _csd.p || 'todo';
+  var locs = ver === 'dos' ? [1, 2] : [Number(ver)];
+  var D = locs.map(function(n){ return _csdDatos(n, { p: p }); });
+  var C = { 1: '#F4B400', 2: '#38bdf8' };
+  var faltan = D.filter(function(d){ return !d.listo; });
+  if(faltan.length){ box.innerHTML = '<div style="color:var(--gray);padding:20px;text-align:center">⏳ Cargando '+faltan.map(function(d){ return 'Local '+d.local; }).join(' y ')+'…</div>'; return; }
+  var bp = function(k, t){ return '<button class="rent-period-btn'+(p === k ? ' active' : '')+'" onclick="elegirPerConsumosDos(\''+k+'\')">'+t+'</button>'; };
+  var h = '<div style="font-family:Oswald,sans-serif;font-size:.7rem;letter-spacing:2px;color:var(--red);margin-bottom:4px;text-transform:uppercase">🏪 Para Limay Rock · uso interno</div>'+
+    '<div class="rent-period" style="margin-bottom:10px">'+bp('hoy', 'Hoy')+bp('semana', 'Esta semana')+
+      '<select class="rent-period-btn sel-mes'+(periodoEsMes(p) ? ' active' : '')+'" onchange="elegirPerConsumosDos(this.value)">'+opcionesMesHtml(periodoEsMes(p) ? p : 'mes')+'</select>'+bp('todo', 'Todo')+'</div>';
+  var tot = D.reduce(function(a, d){ return a + d.total; }, 0), n = D.reduce(function(a, d){ return a + d.filas.length; }, 0);
+  h += '<div style="border:1px solid rgba(204,0,0,.35);background:rgba(204,0,0,.06);border-radius:8px;padding:10px;text-align:center;margin-bottom:10px">'+
+    '<div style="font-family:Oswald,sans-serif;font-size:.68rem;letter-spacing:2px;color:var(--gray)">CONSUMOS DEL LOCAL'+(ver === 'dos' ? ' · LOS DOS' : ' · LOCAL '+ver)+'</div>'+
+    '<div style="font-family:Oswald,sans-serif;font-size:1.6rem;color:var(--red)">'+fmt(tot)+'</div>'+
+    '<div style="font-size:.7rem;color:var(--gray)">'+n+' consumo'+(n === 1 ? '' : 's')+'</div>'+
+    (D.length > 1 ? '<div style="font-size:.7rem;color:var(--gray);margin-top:2px">'+D.map(function(d){ return '<b style="color:'+C[d.local]+'">L'+d.local+'</b> '+fmt(d.total)+' ('+d.filas.length+')'; }).join(' · ')+'</div>' : '')+
+  '</div>';
+  var filas = [];
+  D.forEach(function(d){ d.filas.forEach(function(f){ filas.push({ l: d.local, f: f }); }); });
+  filas.sort(function(a, b){ return new Date(b.f.fecha) - new Date(a.f.fecha); });
+  if(!filas.length){ box.innerHTML = h+'<div style="color:var(--gray);font-size:.78rem;padding:10px 0;text-align:center">Sin consumos del local en este período</div>'; return; }
+  h += '<div style="border:1px solid var(--border);border-radius:6px;padding:2px 10px">';
+  filas.slice(0, 400).forEach(function(x){
+    var f = x.f;
+    var tag = '<span style="font-family:Oswald,sans-serif;font-size:.58rem;padding:1px 6px;border-radius:3px;letter-spacing:1px;white-space:nowrap;background:'+(x.l === 2 ? 'rgba(56,189,248,.15)' : 'rgba(245,194,0,.15)')+';color:'+C[x.l]+'">LOCAL '+x.l+(x.l === 1 ? ' · C'+f.caja : '')+'</span>';
+    var fecha = new Date(f.fecha).toLocaleDateString('es-AR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    h += '<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid rgba(255,255,255,.06);flex-wrap:wrap">'+
+      '<span style="font-size:.74rem;color:var(--gray);white-space:nowrap;min-width:110px">'+fecha+'</span>'+tag+
+      '<span style="flex:1;min-width:140px;font-size:.84rem;color:var(--light)">'+(f.items ? escBaja(f.items) : '<span style="color:var(--gray);font-style:italic">sin detalle de productos</span>')+
+        (f.empleado ? ' <span style="font-size:.68rem;color:var(--gray)">· '+escBaja(f.empleado)+'</span>' : '')+'</span>'+
+      '<span style="font-family:Oswald,sans-serif;color:var(--red);white-space:nowrap">'+fmt(f.total)+'</span>'+
+      '<span style="font-size:.58rem;color:var(--gray);text-align:center" title="Se borra entrando a LOCAL '+x.l+'">borrar en<br>Local '+x.l+'</span>'+
+    '</div>';
+  });
+  h += '</div>';
+  if(filas.length > 400) h += '<div style="font-size:.7rem;color:var(--gray);padding:8px 0">Se muestran los 400 más nuevos de '+filas.length+'. Para ver todos, elegí un período más corto o un solo local.</div>';
+  h += '<div style="font-size:.68rem;color:var(--gray);margin:8px 0 10px">Los consumos de cada empleado están en EQUIPO → Consumos. El CSV / PDF se baja entrando a cada local.</div>';
+  box.innerHTML = h;
+}
+(function(){
+  if(typeof renderConsumos !== 'function') return;
+  var orig = renderConsumos;
+  renderConsumos = function(){
+    var r = orig.apply(this, arguments);
+    try{ pintarConsumosDos(); }catch(e){ console.error('Consumos de los dos', e); }
+    return r;
+  };
+})();
+
 // ── RESUMEN "LAS DOS" (admin) ────────────────────────────────────────────
 // Junta los números de Limay Rock 1 y 2 en una sola pantalla. Usa la misma
 // cuenta que el Inicio de cada local, así los números coinciden.
