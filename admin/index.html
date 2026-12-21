@@ -46585,7 +46585,10 @@ function saveCierresMes(c) { window.__lrCierresMesCache = c; if(window.__lrSaveC
 // El admin liviano trae solo los últimos 45 días de ventas: lo de antes se
 // pide UNA vez (solo la suma por medio de pago), se guarda en el equipo y
 // después se agrega solo lo de los días nuevos que van quedando afuera.
-var SK_VENTAS_VIEJAS = 'lr_ventas_viejas_liq';
+// v2: las sumas guardadas antes podían venir de la memoria del equipo (sin
+// internet, incompletas) y dejaban Mercado Pago en millones negativos: se
+// descartan y se vuelven a pedir a la nube.
+var SK_VENTAS_VIEJAS = 'lr_ventas_viejas_liq_v2';
 function _vvLeer(){ try{ return JSON.parse(localStorage.getItem(SK_VENTAS_VIEJAS + (window.__lrSucursal === 2 ? '_2' : '')) || 'null'); }catch(e){ return null; } }
 function _vvGuardar(o){ try{ localStorage.setItem(SK_VENTAS_VIEJAS + (window.__lrSucursal === 2 ? '_2' : ''), JSON.stringify(o)); }catch(e){} }
 function ventasViejasParaLiquidez(desdeMs){
@@ -46604,7 +46607,9 @@ function _vvPedir(desdeMs, hasta, previo){
   }
   window.__lrVVPidiendo = true;
   var ini = previo ? previo.hasta : desdeMs;
-  window.__lrDB.collection(window.__lrCOL.ventas).where('id', '>=', ini).where('id', '<', hasta).get().then(function(snap){
+  // Siempre de la nube: sin internet, Firestore contesta con lo que tiene el
+  // equipo guardado (incompleto) y esa suma quedaba guardada mal para siempre.
+  window.__lrDB.collection(window.__lrCOL.ventas).where('id', '>=', ini).where('id', '<', hasta).get({ source: 'server' }).then(function(snap){
     var o = previo ? { desde: desdeMs, hasta: hasta, tr: previo.tr, deb: previo.deb, n: previo.n } : { desde: desdeMs, hasta: hasta, tr: 0, deb: 0, n: 0 };
     snap.forEach(function(d){
       var v = d.data(); if(!v || v.anulada) return;
