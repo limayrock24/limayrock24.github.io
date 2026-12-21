@@ -25325,7 +25325,7 @@ function htmlPedidoPDF(provNombre, cantidades) {
       '<div class="kpis"><div class="kpi" style="flex:1"><div class="l">Proveedor</div><div class="v" style="font-size:20px">'+provNombre+'</div></div></div>'+
       // 2) Datos del local
       '<p data-destacado="1" style="color:#111;font-size:14px;font-weight:bold;font-family:Arial,sans-serif;margin:0 0 10px;text-align:center">'+
-        [DATOS_LOCAL_PEDIDO.nombre, DATOS_LOCAL_PEDIDO.direccion, DATOS_LOCAL_PEDIDO.cuit ? 'CUIT: '+DATOS_LOCAL_PEDIDO.cuit : ''].filter(Boolean).join('  ·  ')+'</p>'+
+        [DATOS_LOCAL_PEDIDO.nombre, DATOS_LOCAL_PEDIDO.razonSocial, DATOS_LOCAL_PEDIDO.direccion, DATOS_LOCAL_PEDIDO.cuit ? '<span style="white-space:nowrap">CUIT: '+DATOS_LOCAL_PEDIDO.cuit+'</span>' : ''].filter(Boolean).join('  ·  ')+'</p>'+
       // 3) Totales
       '<div class="kpis">'+
         '<div class="kpi" style="flex:1"><div class="l">Productos</div><div class="v">'+nombres.length+'</div></div>'+
@@ -25500,7 +25500,10 @@ function corregirPedidoHistorial(i) {
 
 // ── PEDIDO GUARDADO (minimizar / corregir) ──────────────────────────────────
 // Datos del local que salen en el PDF del pedido (vacíos = no salen).
-var DATOS_LOCAL_PEDIDO = { nombre: 'Limay Rock', direccion: 'Pascual Puente 774 - Senillosa', cuit: '20-43339489-6' };
+// Cada local con los suyos: Limay 2 está a nombre de Oscar David Monsalve.
+var DATOS_LOCAL_PEDIDO = window.__lrSucursal === 2
+  ? { nombre: 'Limay Rock 2', razonSocial: 'Oscar David Monsalve', direccion: 'Mendoza 522 - Senillosa', cuit: '20-24071926-7' }
+  : { nombre: 'Limay Rock', direccion: 'Pascual Puente 774 - Senillosa', cuit: '20-43339489-6' };
 // Un pedido a medias queda guardado en este equipo hasta generarlo (máx. 1
 // día); uno ya generado se puede corregir durante 15 minutos.
 var LR_PEDIDO_EDITAR_MIN = 15;
