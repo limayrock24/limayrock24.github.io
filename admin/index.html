@@ -5570,6 +5570,7 @@ body.night-on{background:#080005}
         <option value="venta">🛒 Venta no registrada (producto)</option>
         <option value="contado">🖊 Corregir el monto contado (error al cargar el cierre)</option>
         <option value="efectivoInicial">🌅 Corregir el efectivo inicial del turno (error al abrir el cierre)</option>
+        <option value="medioVenta">💳 Una venta se cobró con otro medio (ej: marcada transferencia, pagó en efectivo)</option>
       </select>
     </div>
     <div class="field" id="corrProvField" style="display:none">
@@ -5587,6 +5588,16 @@ body.night-on{background:#080005}
         <option value="MercadoPago">Mercado Pago</option>
         <option value="Efectivo">Efectivo en caja</option>
       </select>
+    </div>
+    <div class="field" id="corrMedioField" style="display:none">
+      <label>Venta del turno</label>
+      <select id="corrMedioVenta" onchange="pintarCorrMedioVenta()" style="width:100%;background:var(--card);border:1.5px solid var(--border);color:var(--white);border-radius:4px;padding:9px;font-family:Barlow,sans-serif;font-size:.85rem;margin-bottom:8px"></select>
+      <label>¿Cómo se cobró de verdad?</label>
+      <select id="corrMedioNuevo" onchange="pintarCorrMedioVenta()" style="width:100%;background:var(--card);border:1.5px solid var(--border);color:var(--white);border-radius:4px;padding:9px;font-family:Barlow,sans-serif;font-size:.85rem">
+        <option value="Efectivo">💵 Efectivo</option>
+        <option value="Transferencia">📲 Transferencia</option>
+      </select>
+      <div id="corrMedioResumen" style="font-size:.74rem;color:var(--gold);margin-top:8px;line-height:1.4"></div>
     </div>
     <div class="field" id="corrProdField" style="display:none">
       <label>Producto</label>
@@ -13139,6 +13150,8 @@ function renderCierres() {
             cuerpo = '💸 Retiro de caja no registrado: <b>'+fmt(cor.monto)+'</b>';
           } else if(cor.tipo === 'venta'){
             cuerpo = '🛒 Venta no registrada: '+(cor.cantidad||1)+'× '+(cor.producto||'producto')+' ('+(cor.medio||'Efectivo')+'): <b>'+fmt(cor.monto)+'</b>';
+          } else if(cor.tipo === 'medioVenta'){
+            cuerpo = '💳 Venta de las '+(cor.horaVenta ? _corrHora(cor.horaVenta) : '—')+' cobrada en <b>'+cor.hacia+'</b>, no en '+cor.desde+': <b>'+fmt(cor.monto)+'</b>';
           } else {
             cuerpo = (cor.tipo==='ingreso' ? '+ Ingreso fuera de caja' : '− Egreso a '+(cor.proveedor||'proveedor')+' no registrado')+': <b>'+fmt(cor.monto)+'</b>';
           }
@@ -13278,11 +13291,98 @@ function calcMontoCorrProd() {
   document.getElementById('corrMonto').value = Math.round(subtotal).toLocaleString('es-AR');
 }
 
+// ── UNA VENTA SE COBRÓ CON OTRO MEDIO ──────────────────────────────────────
+// Para una venta que se marcó con un medio y se cobró con otro (ej: marcada
+// transferencia y pagó en efectivo). Solo entre efectivo y transferencia: el
+// posnet lleva recargo y el monto cobrado sería otro. Cambia el medio en la
+// venta, el detalle del cierre y su esperado; el total vendido no cambia.
+function _corrVentasMedio(c){
+  if(!c || !c.horaInicio || !c.horaFin) return [];
+  var ini = new Date(c.horaInicio).getTime(), fin = new Date(c.horaFin).getTime(), caja = cajaDe(c);
+  return (VENTAS || []).filter(function(v){
+    var t = new Date(v.fecha).getTime();
+    return t >= ini && t <= fin && cajaDe(v) === caja && !v.anulada && !v.fiadoCarga &&
+      (v.medio === 'Efectivo' || v.medio === 'Transferencia') && (Number(v.total) || 0) > 0;
+  }).sort(function(a, b){ return new Date(b.fecha) - new Date(a.fecha); });
+}
+function _corrHora(f){ return new Date(f).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' }); }
+function llenarCorrMedioVenta(){
+  var sel = document.getElementById('corrMedioVenta'); if(!sel) return;
+  var c = (window.__lrCierresRenderCache || [])[_corrCierreIdx];
+  var l = _corrVentasMedio(c);
+  if(!l.length){ sel.innerHTML = '<option value="">— No hay ventas en efectivo o transferencia en este turno —</option>'; pintarCorrMedioVenta(); return; }
+  sel.innerHTML = l.map(function(v){
+    var prods = (v.items || []).map(function(i){ return (i.name || '?') + ((i.qty || 1) > 1 ? ' ×'+i.qty : ''); }).join(', ');
+    if(prods.length > 40) prods = prods.slice(0, 38)+'…';
+    return '<option value="'+v.id+'">'+_corrHora(v.fecha)+' · '+(v.medio === 'Transferencia' ? '📲 Transf.' : '💵 Efectivo')+' · '+fmt(v.total)+' · '+escBaja(prods)+(v.mpPago ? ' · ✅ en MP' : '')+'</option>';
+  }).join('');
+  pintarCorrMedioVenta();
+}
+function pintarCorrMedioVenta(){
+  var res = document.getElementById('corrMedioResumen'), sel = document.getElementById('corrMedioVenta'), nv = document.getElementById('corrMedioNuevo');
+  if(!res || !sel || !nv) return;
+  var v = (VENTAS || []).find(function(x){ return String(x.id) === sel.value; });
+  if(!v){ res.textContent = ''; return; }
+  // Lo lógico es cambiarla al OTRO medio: se propone solo.
+  if(nv.dataset.ventaVista !== String(v.id)){ nv.value = v.medio === 'Efectivo' ? 'Transferencia' : 'Efectivo'; nv.dataset.ventaVista = String(v.id); }
+  if(nv.value === v.medio){ res.style.color = 'var(--gray)'; res.textContent = 'Esa venta ya está como '+v.medio+'.'; return; }
+  if(v.mpPago && v.medio === 'Transferencia'){ res.style.color = '#e74c3c'; res.textContent = '⚠ Esta transferencia ya está unida a un pago que llegó a Mercado Pago: no se puede pasar a efectivo.'; return; }
+  var c = (window.__lrCierresRenderCache || [])[_corrCierreIdx], a = c && c.arqueo;
+  var dEf = (nv.value === 'Efectivo' ? 1 : -1) * (Number(v.total) || 0);
+  res.style.color = 'var(--gold)';
+  res.innerHTML = 'La venta de las '+_corrHora(v.fecha)+' de '+fmt(v.total)+' pasa de <b>'+v.medio+'</b> a <b>'+nv.value+'</b>.'+
+    (a ? '<br>Esperado en caja: '+fmt(a.esperado || 0)+' → <b>'+fmt((a.esperado || 0) + dEf)+'</b> · Diferencia: '+fmt(a.diferencia || 0)+' → <b>'+fmt((a.contado || 0) - ((a.esperado || 0) + dEf))+'</b>' : '');
+}
+function guardarCorrMedioVenta(cVisible, nota){
+  var sel = document.getElementById('corrMedioVenta'), nuevo = document.getElementById('corrMedioNuevo').value;
+  var v = (VENTAS || []).find(function(x){ return String(x.id) === sel.value; });
+  if(!v){ showToast('Elegí la venta', true); return; }
+  if(v.anulada){ showToast('Esa venta está anulada', true); return; }
+  var desde = v.medio;
+  if(['Efectivo', 'Transferencia'].indexOf(desde) < 0 || ['Efectivo', 'Transferencia'].indexOf(nuevo) < 0){ showToast('Solo se puede cambiar entre efectivo y transferencia', true); return; }
+  if(desde === nuevo){ showToast('Esa venta ya está como '+nuevo, true); return; }
+  if(v.mpPago && desde === 'Transferencia'){ showToast('Esa transferencia ya llegó a Mercado Pago: no se puede pasar a efectivo', true); return; }
+  var cierres = getCierres();
+  var real = cierres.find(function(x){ return x.fecha === cVisible.fecha && x.empleado === cVisible.empleado && x.horaFin === cVisible.horaFin; });
+  if(!real){ showToast('No se pudo ubicar el cierre para corregirlo', true); return; }
+  var monto = Number(v.total) || 0;
+  askConfirm('¿La venta de las '+_corrHora(v.fecha)+' de '+fmt(monto)+' se cobró en '+nuevo.toUpperCase()+' y no en '+desde.toLowerCase()+'? Se cambia en la venta y se recalcula este cierre.').then(function(ok){
+    if(!ok) return;
+    var ahora = new Date().toISOString(), autor = currentEmp ? currentEmp.nombre : 'Admin';
+    v.medio = nuevo;
+    v.medioCorregido = { antes: desde, fecha: ahora, autor: autor, cierre: real.fecha };
+    saveVentas(VENTAS, [v.id]);
+    if(Array.isArray(real.ventas)){
+      var pos = real.ventas.findIndex(function(rv){ return rv.medio === desde && Number(rv.total) === monto; });
+      if(pos !== -1) real.ventas[pos].medio = nuevo;
+    }
+    var dEf = (nuevo === 'Efectivo' ? monto : 0) - (desde === 'Efectivo' ? monto : 0);
+    if(!real.arqueo) real.arqueo = { esperado: 0, contado: 0, diferencia: 0 };
+    real.arqueo.ventasEfectivo = (real.arqueo.ventasEfectivo || 0) + dEf;
+    real.arqueo.esperado = (real.arqueo.esperado || 0) + dEf;
+    real.arqueo.diferencia = (real.arqueo.contado || 0) - real.arqueo.esperado;
+    var movs = getMovimientos(), mv = movs.find(function(m){ return m.id === v.id && m.tipo === 'venta' && m.extra === desde; });
+    if(mv){ mv.extra = nuevo; saveMovimientos(movs); }
+    if(!real.correcciones) real.correcciones = [];
+    real.correcciones.push({ tipo: 'medioVenta', ventaId: v.id, horaVenta: v.fecha, monto: monto, desde: desde, hacia: nuevo, nota: nota, fecha: ahora, autor: autor });
+    saveCierres(cierres);
+    document.getElementById('corregirCierreModal').classList.remove('open');
+    _corrCierreIdx = null;
+    renderCierres();
+    showToast('✅ Venta pasada a '+nuevo+' y cierre recalculado');
+  });
+}
+
 function cambiarTipoCorreccionCierre() {
   var tipo = document.getElementById('corrTipo').value;
   document.getElementById('corrProvField').style.display = (tipo==='egreso') ? 'block' : 'none';
   document.getElementById('corrTransferField').style.display = (tipo==='transferencia') ? 'block' : 'none';
   document.getElementById('corrProdField').style.display = (tipo==='venta') ? 'block' : 'none';
+  document.getElementById('corrMedioField').style.display = (tipo==='medioVenta') ? 'block' : 'none';
+  // En "otro medio" el monto es el de la venta elegida: no se escribe.
+  var campoMonto = document.getElementById('corrMonto').parentNode;
+  if(campoMonto) campoMonto.style.display = (tipo==='medioVenta') ? 'none' : '';
+  if(tipo === 'medioVenta') llenarCorrMedioVenta();
   var lbl = document.getElementById('corrMontoLabel');
   var ayuda = document.getElementById('corrAyuda');
   if(tipo === 'contado'){
@@ -13301,6 +13401,8 @@ function cambiarTipoCorreccionCierre() {
   } else if(tipo === 'retiro'){
     if(lbl) lbl.textContent = 'Monto retirado ($)';
     if(ayuda) ayuda.textContent = 'Registra plata que se sacó de la caja durante este turno y no se anotó (por ejemplo, la retiraste vos). No es un gasto: pasa a "Efectivo afuera", baja el esperado de este cierre y recalcula la diferencia.';
+  } else if(tipo === 'medioVenta'){
+    if(ayuda) ayuda.textContent = 'Para una venta que se marcó con un medio y se cobró con otro (por ejemplo, se marcó transferencia y pagó en efectivo). Cambia el medio en la venta y recalcula el esperado y la diferencia de ESTE cierre. El total vendido no cambia. Queda anotado quién y cuándo lo cambió, y se puede anular.';
   } else if(tipo === 'venta'){
     if(lbl) lbl.textContent = 'Total cobrado ($)';
     if(ayuda) ayuda.textContent = 'Registra la venta de un producto que salió pero no se cargó — se suma a Ventas y Rentabilidad de ese día y descuenta stock como cualquier venta. Si se cobró en efectivo, también ajusta el esperado y la diferencia de ESTE cierre.';
@@ -13317,6 +13419,7 @@ function guardarCorreccionCierre() {
   if(!cVisible){ showToast('No se encontró ese cierre', true); return; }
 
   var tipo = document.getElementById('corrTipo').value;
+  if(tipo === 'medioVenta'){ guardarCorrMedioVenta(cVisible, document.getElementById('corrNota').value.trim()); return; }
   var monto = getMontoInputValue('corrMonto');
   var nota = document.getElementById('corrNota').value.trim();
   // Para "contado" el valor correcto puede ser $0 (caja quedó vacía) — solo
@@ -13694,6 +13797,19 @@ function anularCorreccionCierre(idx, i) {
         borrarRegistroEnNube('transferCuentas', cor.refId);
         borrarMovimientosEnNube(cor.refId);
       }
+    } else if(cor.tipo === 'medioVenta'){
+      var vM = (VENTAS || []).find(function(x){ return x.id === cor.ventaId; });
+      if(vM && vM.medio === cor.hacia){ vM.medio = cor.desde; delete vM.medioCorregido; saveVentas(VENTAS, [vM.id]); }
+      if(Array.isArray(real.ventas)){
+        var posM = real.ventas.findIndex(function(rv){ return rv.medio === cor.hacia && Number(rv.total) === cor.monto; });
+        if(posM !== -1) real.ventas[posM].medio = cor.desde;
+      }
+      var dEfM = (cor.hacia === 'Efectivo' ? cor.monto : 0) - (cor.desde === 'Efectivo' ? cor.monto : 0);
+      real.arqueo.ventasEfectivo = (real.arqueo.ventasEfectivo||0) - dEfM;
+      real.arqueo.esperado = (real.arqueo.esperado||0) - dEfM;
+      real.arqueo.diferencia = (real.arqueo.contado||0) - real.arqueo.esperado;
+      var movsM = getMovimientos(), mvM = movsM.find(function(m){ return m.id === cor.ventaId && m.tipo === 'venta' && m.extra === cor.hacia; });
+      if(mvM){ mvM.extra = cor.desde; saveMovimientos(movsM); }
     } else if(cor.tipo === 'venta'){
       real.total = (real.total||0) - cor.monto;
       real.cantVentas = Math.max(0, (real.cantVentas||0) - 1);
@@ -14082,7 +14198,7 @@ function mpVerifRonda(){
   l.forEach(function(x){
     cadena = cadena.then(function(){
       var v = (VENTAS || []).find(function(y){ return y.id === x.id; });
-      if(!v || v.anulada || v.mpPago) return;               // anulada o ya unida al pago
+      if(!v || v.anulada || v.mpPago || v.medioCorregido) return;   // anulada, ya unida al pago, o corregida a otro medio
       if(ahora - x.en > (window.__mpVerifMaxMs || MP_VERIF_MAX_MS)){
         avisos.push('⚠ La transferencia de '+fmt(x.monto)+' (venta de las '+_mpHora(x.id)+') no apareció en Mercado Pago. Revisá el comprobante; también queda para revisar en el cierre.');
         return;
@@ -42000,7 +42116,9 @@ function pintarCierresDosCaja(){
           (c.automatico ? fila('Contado', '<span style="font-size:.72rem;color:var(--gray)">Sin conteo real — cierre automático</span>') : fila('Contado', fmt(a.contado), a.diferencia === 0 ? 'var(--green)' : a.diferencia < 0 ? 'var(--red)' : 'var(--gold)'))+
         '</div>' : '')+
         (c.correcciones ? '<div style="font-size:.7rem;color:var(--gold);margin-top:6px">🛠 Tiene '+c.correcciones+' corrección'+(c.correcciones > 1 ? 'es' : '')+'</div>' : '')+
-        '<div style="font-size:.7rem;color:var(--gray);margin-top:8px;text-align:center">Para corregir este cierre o ver todos sus movimientos, elegí arriba <b style="color:'+C[x.l]+'">LOCAL '+x.l+'</b>.</div>'+
+        '<div style="font-size:.7rem;color:var(--gray);margin-top:8px;text-align:center">'+(x.l === localActual()
+          ? 'Para corregir este cierre o ver todos sus movimientos, elegí arriba VER: <b style="color:'+C[x.l]+'">LOCAL '+x.l+'</b>.'
+          : 'Para corregir este cierre, tocá arriba el botón <b style="color:'+C[x.l]+'">🏪 LOCAL '+x.l+'</b> (pasa el panel a ese local) y elegí VER: <b style="color:'+C[x.l]+'">LOCAL '+x.l+'</b>.')+'</div>'+
       '</div>';
     }
     h += '<div class="cierre-card" onclick="_cd.abiertas[\''+k+'\']=!_cd.abiertas[\''+k+'\'];pintarCierresDosCaja()">'+
