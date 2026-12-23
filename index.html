@@ -13357,6 +13357,17 @@ function guardarCorrMedioVenta(cVisible, nota){
   var monto = Number(v.total) || 0;
   askConfirm('¿La venta de las '+_corrHora(v.fecha)+' de '+fmt(monto)+' se cobró en '+nuevo.toUpperCase()+' y no en '+desde.toLowerCase()+'? Se cambia en la venta y se recalcula este cierre.').then(function(ok){
     if(!ok) return;
+    _aplicarCorrMedioVenta(cierres, real, v, nuevo, nota);
+    document.getElementById('corregirCierreModal').classList.remove('open');
+    _corrCierreIdx = null;
+    renderCierres();
+    showToast('✅ Venta pasada a '+nuevo+' y cierre recalculado');
+  });
+}
+// Lo que hace la corrección (sin preguntar): la venta, el detalle del cierre,
+// su esperado, el movimiento, la revisión de Mercado Pago y la anotación.
+function _aplicarCorrMedioVenta(cierres, real, v, nuevo, nota){
+    var desde = v.medio, monto = Number(v.total) || 0;
     var ahora = new Date().toISOString(), autor = currentEmp ? currentEmp.nombre : 'Admin';
     v.medio = nuevo;
     v.medioCorregido = { antes: desde, fecha: ahora, autor: autor, cierre: real.fecha };
@@ -13373,12 +13384,45 @@ function guardarCorrMedioVenta(cVisible, nota){
     var movs = getMovimientos(), mv = movs.find(function(m){ return m.id === v.id && m.tipo === 'venta' && m.extra === desde; });
     if(mv){ mv.extra = nuevo; saveMovimientos(movs); }
     if(!real.correcciones) real.correcciones = [];
+    // Si ya se había revisado Mercado Pago de este cierre, esa venta deja de
+    // ser una transferencia: sale de la revisión y se rehacen sus totales.
+    if(desde === 'Transferencia' && real.mp && Array.isArray(real.mp.items)){
+      var antesN = real.mp.items.length;
+      real.mp.items = real.mp.items.filter(function(it){ return String(it.id) !== String(v.id); });
+      if(real.mp.items.length !== antesN) _rehacerTotalesMP(real.mp);
+    }
+    if(!real.correcciones) real.correcciones = [];
     real.correcciones.push({ tipo: 'medioVenta', ventaId: v.id, horaVenta: v.fecha, monto: monto, desde: desde, hacia: nuevo, nota: nota, fecha: ahora, autor: autor });
     saveCierres(cierres);
-    document.getElementById('corregirCierreModal').classList.remove('open');
-    _corrCierreIdx = null;
-    renderCierres();
-    showToast('✅ Venta pasada a '+nuevo+' y cierre recalculado');
+}
+function _rehacerTotalesMP(mp){
+  var t = { esperado: 0, recibido: 0, esperadoRev: 0, pendientes: 0 };
+  (mp.items || []).forEach(function(it){
+    t.esperado += Number(it.monto) || 0;
+    if(it.estado === 'pend'){ t.pendientes++; return; }
+    t.esperadoRev += Number(it.monto) || 0;
+    t.recibido += it.estado === 'ok' ? (Number(it.monto) || 0) : (Number(it.recibido) || 0);
+  });
+  mp.esperado = t.esperado; mp.recibido = t.recibido; mp.pendientes = t.pendientes; mp.diferencia = t.recibido - t.esperadoRev;
+}
+// Desde la revisión de Mercado Pago del cierre: "Abonó otro medio".
+function abrirOtroMedioMP(i){ var it = _mpRev && _mpRev.items[i]; if(!it) return; it.otroAbierto = !it.otroAbierto; pintarCierreMP(); }
+function cobroMPOtroMedio(i, nuevo){
+  var it = _mpRev && _mpRev.items[i]; if(!it) return;
+  var v = (VENTAS || []).find(function(x){ return String(x.id) === String(it.id); });
+  if(!v || v.anulada){ showToast('No se encontró esa venta', true); return; }
+  if(v.medio !== 'Transferencia'){ showToast('Esa venta no está como transferencia (es '+v.medio+')', true); return; }
+  if(v.mpPago){ showToast('Esa transferencia ya llegó a Mercado Pago: no se puede pasar a efectivo', true); return; }
+  var cierres = getCierres();
+  var real = cierres.find(function(x){ return x.fecha === _mpRev.cierreFecha && x.empleado === _mpRev.empleado; });
+  if(!real){ showToast('No se encontró el cierre', true); return; }
+  var monto = Number(v.total) || 0;
+  askConfirm('¿La venta de las '+_corrHora(v.fecha)+' de '+fmt(monto)+' se cobró en '+nuevo.toUpperCase()+' y no por transferencia? Se cambia en la venta y se recalcula el cierre de caja.').then(function(ok){
+    if(!ok) return;
+    _aplicarCorrMedioVenta(cierres, real, v, nuevo, 'Desde la revisión de Mercado Pago');
+    if(_mpRev){ _mpRev.items.splice(i, 1); pintarCierreMP(); }
+    try{ renderCierres(); }catch(e){}
+    showToast('✅ Venta pasada a '+nuevo+': salió de Mercado Pago y se recalculó el cierre de caja');
   });
 }
 
@@ -13819,6 +13863,8 @@ function anularCorreccionCierre(idx, i) {
       real.arqueo.diferencia = (real.arqueo.contado||0) - real.arqueo.esperado;
       var movsM = getMovimientos(), mvM = movsM.find(function(m){ return m.id === cor.ventaId && m.tipo === 'venta' && m.extra === cor.hacia; });
       if(mvM){ mvM.extra = cor.desde; saveMovimientos(movsM); }
+      // Vuelve a ser transferencia: queda pendiente de revisar en Mercado Pago.
+      if(cor.desde === 'Transferencia' && real.mp){ real.mp.esperado = (Number(real.mp.esperado) || 0) + cor.monto; real.mp.pendientes = (Number(real.mp.pendientes) || 0) + 1; }
     } else if(cor.tipo === 'venta'){
       real.total = (real.total||0) - cor.monto;
       real.cantVentas = Math.max(0, (real.cantVentas||0) - 1);
@@ -14658,7 +14704,7 @@ function abrirCierreMP(idx){
   _mpRev = { cierreFecha: c.fecha, empleado: c.empleado, titulo: c.empleado+' · '+c.turno+' · '+new Date(c.fecha).toLocaleDateString('es-AR',{weekday:'short', day:'numeric', month:'short'}),
     items: cobros.map(function(x){
       var p = previos[x.id];
-      return { id: x.id, fecha: x.fecha, monto: x.monto, resumen: x.resumen, mixto: x.mixto, delivery: x.delivery,
+      return { id: x.id, fecha: x.fecha, monto: x.monto, resumen: x.resumen, mixto: x.mixto, delivery: x.delivery, mpPago: !!x.mpPago,
         estado: p ? p.estado : 'pend', recibido: p ? p.recibido : null, origen: p ? (p.origen || 'manual') : null,
         mpId: p ? (p.mpId || null) : null, mpHora: p ? (p.mpHora || null) : null };
     }) };
@@ -14798,8 +14844,18 @@ function pintarCierreMP(){
         '<div style="font-size:.68rem;color:var(--gray);margin:2px 0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+escBaja(it.resumen)+'</div>'+
         '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">'+
           btn(i,'ok','✓ Llegó','#2ecc71')+btn(i,'distinto','≠ Llegó otro monto','#f4b400')+btn(i,'no','✗ No llegó','#ff5c5c')+
+          // Una transferencia que en realidad se pagó con otro medio (no en un pago mixto ni si ya llegó a MP).
+          ((!it.mixto && !it.mpId && !it.mpPago) ? '<button onclick="abrirOtroMedioMP('+i+')" style="background:'+(it.otroAbierto?'#a78bfa':'none')+';color:'+(it.otroAbierto?'#000':'#a78bfa')+';border:1px solid #a78bfa;border-radius:4px;padding:5px 9px;font-size:.72rem;cursor:pointer;font-family:Oswald,sans-serif">💵 Abonó otro medio</button>' : '')+
           (it.estado==='distinto' ? '<input type="text" inputmode="numeric" placeholder="¿Cuánto llegó?" value="'+(it.recibido!=null?Number(it.recibido).toLocaleString('es-AR'):'')+'" oninput="formatMontoInput(this);cambiarRecibidoMP('+i+',this)" style="width:130px;background:#0d0d0d;border:1px solid var(--gold);color:var(--white);border-radius:4px;padding:5px 8px;font-size:.8rem">' : '')+
         '</div>'+
+        (it.otroAbierto ? '<div style="margin-top:8px;padding:8px 10px;border:1px dashed #a78bfa;border-radius:6px">'+
+          '<div style="font-size:.74rem;color:var(--light);margin-bottom:6px">¿Cómo la pagó? La venta deja de ser transferencia, sale de esta lista y se recalcula el cierre de caja.</div>'+
+          '<div style="display:flex;gap:6px;flex-wrap:wrap">'+
+            '<button onclick="cobroMPOtroMedio('+i+',\'Efectivo\')" style="background:#2ecc71;color:#000;border:none;border-radius:4px;padding:6px 12px;font-size:.76rem;cursor:pointer;font-family:Oswald,sans-serif;font-weight:700">💵 Efectivo</button>'+
+            '<button onclick="abrirOtroMedioMP('+i+')" style="background:none;color:var(--gray);border:1px solid var(--border);border-radius:4px;padding:6px 12px;font-size:.76rem;cursor:pointer;font-family:Oswald,sans-serif">Cancelar</button>'+
+          '</div>'+
+          '<div style="font-size:.64rem;color:var(--gray);margin-top:6px">Posnet no: lleva recargo y el monto sería otro.</div>'+
+        '</div>' : '')+
       '</div>';
     }).join('')+
     ((_mpRev.auto && _mpRev.auto.sinCargar && _mpRev.auto.sinCargar.length) ?
