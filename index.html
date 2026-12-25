@@ -14848,7 +14848,9 @@ function pintarCierreMP(){
       var hora = new Date(it.fecha).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'});
       return '<div style="background:var(--card);border:1px solid '+(it.estado==='no'||it.estado==='distinto'?'rgba(204,0,0,.5)':it.estado==='ok'?'rgba(46,204,113,.4)':'var(--border)')+';border-radius:6px;padding:8px 10px;margin-bottom:6px">'+
         '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">'+
-          '<div style="font-size:.8rem;color:var(--white)">'+hora+(it.mixto?' · <span style="color:var(--gray)">parte de un pago mixto</span>':'')+(it.delivery?' · 🛵 delivery':'')+(it.origen==='auto'?' · <span style="color:#38bdf8">✅ en MP'+(it.mpHora?' '+new Date(it.mpHora).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'}):'')+'</span>':'')+'</div>'+
+          '<div style="font-size:.8rem;color:var(--white)">'+hora+(it.mixto?' · <span style="color:var(--gray)">parte de un pago mixto</span>':'')+(it.delivery?' · 🛵 delivery':'')+(it.origen==='auto' && it.estado==='ok' ? ' · <span style="color:#38bdf8">✅ en MP'+(it.mpHora?' '+new Date(it.mpHora).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'}):'')+'</span>'
+            // Lo buscó el sistema y NO lo encontró: antes decía "✅ en MP" igual y parecía que había llegado.
+            : (it.origen==='auto' && it.estado==='pend' ? ' · <span style="color:var(--gold)">🔎 No se encontró en MP — revisalo</span>' : ''))+'</div>'+
           '<div style="font-family:Oswald,sans-serif;font-size:1rem;color:var(--gold)">'+fmt(it.monto)+'</div>'+
         '</div>'+
         '<div style="font-size:.68rem;color:var(--gray);margin:2px 0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+escBaja(it.resumen)+'</div>'+
