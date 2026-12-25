@@ -2111,6 +2111,16 @@ if(window.__lrSucursal === 2){
     window.__lrPrecioNocturnoCatalogo = doc.exists ? !!doc.data().precioNocturno : false;
     window.__lrModoDelivery = doc.exists ? (doc.data().modo || 'auto') : 'auto';
     window.__lrDeliveryConfigListo = true;
+    // Autocorrección del modo automático: si en la nube quedó "abierto" sin
+    // repartidores disponibles (o "cerrado" habiendo), porque lo escribió un
+    // equipo con datos viejos, este equipo —que tiene la lista de empleados al
+    // día— lo corrige a los segundos. Antes solo se recalculaba cuando cambiaba
+    // un repartidor, y de noche, sin cambios, el catálogo podía quedar abierto
+    // horas. Los modos forzados (abierto / cerrado a mano) no se tocan.
+    clearTimeout(window.__lrDlAutoFixT);
+    window.__lrDlAutoFixT = setTimeout(function(){
+      if(window.__lrSync && window.__lrSync.empleadosListos && typeof sincronizarDeliveryConDisponibles === 'function') sincronizarDeliveryConDisponibles();
+    }, 3000);
     // Refrescar el panel de Delivery del admin también cuando cambia esta
     // configuración (no solo cuando cambian los empleados).
     if(typeof renderDeliveryControl==='function'){
